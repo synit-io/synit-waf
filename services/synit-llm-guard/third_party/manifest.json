@@ -37,7 +37,7 @@
       ]
     }
   ],
-  "notice_sha256": "8fa20d4377391e65672f07a4fbd2e6d2f87b7e1f0b171c9e42b09f238a68b08a",
+  "notice_sha256": "dc51d9481b84fa9979356b111da7217b32e3ee6ceec07eb785cbe53171bd5b73",
   "dependencies": [
     {
       "path": "go.dev/toolchain",
@@ -665,7 +665,7 @@
     },
     {
       "path": "github.com/golang-jwt/jwt/v5",
-      "version": "v5.3.1",
+      "version": "v5.4.0",
       "license": "MIT",
       "used_by": [
         "synit-waf"
@@ -1136,7 +1136,7 @@
     },
     {
       "path": "github.com/tidwall/gjson",
-      "version": "v1.20.7",
+      "version": "v1.21.0",
       "license": "MIT",
       "used_by": [
         "synit-waf"

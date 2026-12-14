@@ -89,7 +89,7 @@ curl -i http://127.0.0.1:8082/readyz
 Both endpoints accept `GET` and `HEAD`; other methods return `405` with an `Allow` header.
 
 - `/healthz` returns `200 ok`. It reports process liveness only.
-- `/readyz` returns `200 ok` when the receiver can create and remove a file in `LOGS_DIR`, and `503` otherwise, for example when a bind mount is not writable by the image user. The result is cached for five seconds. A failed check is also logged at startup. It does not verify free space.
+- `/readyz` returns `200 ok` when there is no detected incomplete record and the receiver can create and remove a file in `LOGS_DIR`, and `503` otherwise, for example when a bind mount is not writable by the image user. The result is cached for five seconds. A failed check is also logged at startup. It does not verify free space.
 
 ## Security and deployment notes
 
@@ -99,7 +99,7 @@ Both endpoints accept `GET` and `HEAD`; other methods return `405` with an `Allo
 - Tune built-in request, rate, retention, and storage limits; an ingress limit can add defense in depth.
 - Run the service as a non-root user and mount only the required writable log directory.
 - The image runs as UID/GID `65532` and writes to `LOGS_DIR=/data/ai-logs`; mount a volume there and make bind-mounted log directories writable by that identity. Point readiness probes at `/readyz` to catch an unwritable directory. The Compose file in [`deploy/log-receiver/`](../../deploy/log-receiver/) uses a named volume with the correct image-owned directory.
-- The server uses 10-second read and write timeouts and a 120-second idle timeout.
+- The server uses a 10-second read timeout and a 20-second write timeout (including upload, tenant lock, disk sync and reply) and a 120-second idle timeout.
 - SIGINT/SIGTERM trigger a bounded graceful shutdown.
 
 ## Container
@@ -118,7 +118,25 @@ The image is distroless, has no shell, and contains only the static binary.
 
 The [receiver Compose example](../../deploy/log-receiver/docker-compose.yml) uses this local tag by default. For another host or a cluster, [tag and push the image to your own registry](../../docs/deployment_models.md#build-the-optional-services), set `AI_LOGS_RECEIVER_IMAGE` to that reference, and pin its digest in production. The receiver needs writable persistent storage owned by UID/GID `65532`; a Docker named volume is initialized with the image's directory ownership.
 
+## Recovering an incomplete append
+
+Use a single writer per storage directory. Do not share it between replicas or modify active files externally. Rollback relies on exclusive ownership of the file size.
+
+The receiver needs read and write access to existing daily files. On the first
+append to a file it checks that a nonempty file ends with a newline.
+A short write triggers rollback to the previous file size. A failed rollback
+or an incomplete final record blocks the append and makes `/readyz` return
+503 until restart. The receiver logs the affected path. It checks files
+when writing, so readiness alone cannot confirm file integrity after restart.
+
+Stop the receiver, preserve the affected file, repair the tail using a
+verified backup, then restart. The next write recalculates quota usage and
+checks the file boundary again. Acknowledgements can still be lost after
+a successful sync. Retrying can duplicate records.
+
 ## Tests
+
+On Linux, `go test -run TestStorageFull` checks kernel storage exhaustion errors using `/dev/full` without filling a disk. It skips when that device is absent. The partial-write tests separately exercise rollback and restart recovery.
 
 ```bash
 go vet ./... && go test -race ./...

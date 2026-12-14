@@ -311,8 +311,10 @@ paths:
         this path; a request for it is proxied or rejected like any other.
 
         AI Logs Receiver: `200 ok` when the receiver can create and remove a
-        file in `LOGS_DIR`, `503` otherwise. The result is cached for five
-        seconds.
+        file in `LOGS_DIR` and no incomplete log record has been detected.
+        The directory probe is cached for five seconds. An incomplete
+        tail detected on append or a failed rollback returns `503` on
+        readiness checks until the receiver restarts after repair.
 
         LLM Guard: the model is loaded before the listener starts, so the
         answer is `200 ok` whenever the process answers.
@@ -429,6 +431,8 @@ paths:
           description: |
             The tenant exceeded `REQUESTS_PER_MINUTE`, or the client IP made
             10 failed authentications within one minute.
+        '500':
+          description: Storage error or incomplete existing record. Inspect receiver logs before retrying.
         '507':
           description: The tenant's storage exceeds `MAX_TENANT_BYTES`.
 

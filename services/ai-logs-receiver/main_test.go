@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -697,5 +698,194 @@ func TestRunReturnsConfigurationErrors(t *testing.T) {
 				t.Fatalf("run() error = %v, want it to mention %q", err, tt.want)
 			}
 		})
+	}
+}
+
+type shortLogFile struct {
+	*os.File
+	failRollback bool
+}
+
+func (f shortLogFile) Write(p []byte) (int, error) {
+	n, err := f.File.Write(p[:2])
+	return n, errors.Join(err, io.ErrShortWrite)
+}
+func (f shortLogFile) Truncate(size int64) error {
+	if f.failRollback {
+		return errors.New("cannot truncate")
+	}
+	return f.File.Truncate(size)
+}
+func TestPartialLogAppend(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		f, err := os.CreateTemp(t.TempDir(), "log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		state := tenantReceiverState{usedKnown: true}
+		batch := []byte("{}\n")
+		if err := state.appendBatch(f, batch); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.appendBatch(shortLogFile{f, fail}, batch); !errors.Is(err, io.ErrShortWrite) {
+			t.Fatal(err)
+		}
+		if state.usedKnown == fail || state.usedBytes != 3 {
+			t.Fatal("incorrect quota after partial write")
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		next, err := os.OpenFile(f.Name(), os.O_RDWR|os.O_APPEND, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = next.Close() }()
+		if err := state.appendBatch(next, batch); (err != nil) != fail {
+			t.Fatalf("next append: %v", err)
+		}
+		data, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fail && (string(data) != "{}\n{}\n" || state.usedBytes != 6) {
+			t.Fatal("corrupt log or quota")
+		}
+	}
+}
+
+func TestReceiverAcknowledgementBudget(t *testing.T) {
+	srv := new(LogReceiver).server(":0")
+	if srv.WriteTimeout-srv.ReadTimeout < 10*time.Second {
+		t.Fatal("no persistence budget after upload")
+	}
+}
+
+// Hold the tenant lock after upload begins to simulate a previous slow sync.
+// Scale both server deadlines down equally to keep the test short.
+func TestAcknowledgementAfterSlowUploadAndLockWait(t *testing.T) {
+	receiver := newTestReceiver(t.TempDir(), 1024, 1024, 2)
+	srv := receiver.server(":0")
+	uploadStarted := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = &observedUpload{ReadCloser: r.Body, started: uploadStarted}
+		srv.Handler.ServeHTTP(w, r)
+	}))
+	server.Config.ReadTimeout = srv.ReadTimeout / 10
+	server.Config.WriteTimeout = srv.WriteTimeout / 10
+	server.Start()
+	defer server.Close()
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/logs", reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Content-Type", "application/json")
+	done := make(chan error, 1)
+	go func() {
+		resp, err := server.Client().Do(req)
+		if err == nil {
+			defer func() { _ = resp.Body.Close() }()
+			body, readErr := io.ReadAll(resp.Body)
+			if readErr != nil || resp.StatusCode != 200 || string(body) != "OK" {
+				err = fmt.Errorf("acknowledgement: %d %q %v", resp.StatusCode, body, readErr)
+			}
+		}
+		done <- err
+	}()
+	if _, err := writer.Write([]byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-uploadStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not start reading")
+	}
+	deadline := time.Now().Add(server.Config.ReadTimeout + 100*time.Millisecond)
+	state := receiver.tenantState("tenant-a")
+	state.mu.Lock()
+	_, err = writer.Write([]byte("}"))
+	closeErr := writer.Close()
+	<-time.After(time.Until(deadline))
+	state.mu.Unlock()
+	if err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type observedUpload struct {
+	io.ReadCloser
+	started chan struct{}
+}
+
+func (b *observedUpload) Read(p []byte) (int, error) {
+	if b.started != nil {
+		close(b.started)
+		b.started = nil
+	}
+	return b.ReadCloser.Read(p)
+}
+
+func TestIncompleteRecordAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := testLogFile(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := newTestReceiver(dir, 1024, 1024, 10).tenantState("tenant-a")
+	if err := state.appendBatch(shortLogFile{f, true}, []byte("{}\n")); !errors.Is(err, errDamagedLog) {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receiver := newTestReceiver(dir, 1024, 1024, 10)
+	if rr := postLog(receiver, testToken, "application/json", "{}"); rr.Code != 500 {
+		t.Fatal(rr.Code)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "{}" {
+		t.Fatal("damaged tail was changed", err)
+	}
+	if receiver.tenantState("tenant-a").usedBytes != 2 {
+		t.Fatal("incorrect usage after restart")
+	}
+	ready := httptest.NewRecorder()
+	receiver.handleReadyz(ready, httptest.NewRequest("GET", "/readyz", nil))
+	if ready.Code != 503 {
+		t.Fatal("expected storage alert")
+	}
+	if err := os.WriteFile(path, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	receiver = newTestReceiver(dir, 1024, 6, 10)
+	for _, want := range []int{200, 507} {
+		if rr := postLog(receiver, testToken, "application/json", "{}"); rr.Code != want {
+			t.Fatalf("status %d, want %d", rr.Code, want)
+		}
+	}
+}
+
+func TestStorageFull(t *testing.T) {
+	f, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("requires /dev/full")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	state := tenantReceiverState{usedKnown: true}
+	if err := state.appendBatch(f, []byte("{}\n")); !errors.Is(err, syscall.ENOSPC) || state.usedBytes != 0 {
+		t.Fatalf("storage failure: %v, counted %d bytes", err, state.usedBytes)
 	}
 }

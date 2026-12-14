@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -98,14 +99,16 @@ type LogReceiver struct {
 	readyMu           sync.Mutex
 	readyChecked      time.Time
 	readyErr          error
+	damagedLog        atomic.Bool
 }
 
 type tenantReceiverState struct {
-	mu          sync.Mutex
-	windowStart time.Time
-	requests    int
-	usedBytes   int64
-	usedKnown   bool
+	mu           sync.Mutex
+	windowStart  time.Time
+	requests     int
+	usedBytes    int64
+	usedKnown    bool
+	verifiedFile string
 }
 
 // allowRequest counts one request in the tenant's fixed one-minute window.
@@ -347,7 +350,7 @@ func (lr *LogReceiver) handleLogs(w http.ResponseWriter, r *http.Request) {
 	dateStr := now.Format("2006-01-02")
 	logFilePath := filepath.Join(targetDir, dateStr+".log")
 
-	f, err := os.OpenFile(logFilePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(logFilePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		log.Printf("Failed to open log file: %v", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -355,10 +358,13 @@ func (lr *LogReceiver) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = f.Close() }()
 
-	written, err := f.Write(payload)
-	state.usedBytes += int64(written)
-	if err != nil {
-		log.Printf("Failed to write to log file: %v", err)
+	if err := state.appendBatch(f, payload); err != nil {
+		if errors.Is(err, errDamagedLog) {
+			lr.damagedLog.Store(true)
+			log.Printf("Incomplete log file %s requires repair: %v", logFilePath, err)
+		} else {
+			log.Printf("Failed to append log batch: %v", err)
+		}
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
@@ -370,6 +376,55 @@ func (lr *LogReceiver) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("OK"))
+}
+
+var errDamagedLog = errors.New("incomplete final log record")
+
+type logFile interface {
+	io.ReaderAt
+	io.Writer
+	Stat() (os.FileInfo, error)
+	Truncate(int64) error
+	Name() string
+}
+
+// The tenant lock and single-writer storage contract protect the rollback boundary.
+func (s *tenantReceiverState) appendBatch(f logFile, payload []byte) error {
+
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	// After restart we cannot rely on an in-memory rollback flag. Never
+	// join a new record to an incomplete one left by a previous process.
+	if s.verifiedFile != f.Name() {
+		if info.Size() > 0 {
+			var tail [1]byte
+			if _, err := f.ReadAt(tail[:], info.Size()-1); err != nil {
+				return fmt.Errorf("check log boundary: %w", err)
+			}
+			if tail[0] != '\n' {
+				return errDamagedLog
+			}
+		}
+		s.verifiedFile = f.Name()
+	}
+	n, err := f.Write(payload)
+	if n == len(payload) {
+		s.usedBytes += int64(n)
+		return err
+	}
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+	if n > 0 {
+		if rollback := f.Truncate(info.Size()); rollback != nil {
+			s.usedKnown = false
+			s.verifiedFile = ""
+			return errors.Join(errDamagedLog, err, fmt.Errorf("restore log boundary: %w", rollback))
+		}
+	}
+	return err
 }
 
 // logLines validates a request body and returns it as one JSON value per line,
@@ -504,6 +559,10 @@ func (lr *LogReceiver) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet, http.MethodHead) {
 		return
 	}
+	if lr.damagedLog.Load() {
+		http.Error(w, "incomplete log record: repair the file and restart", http.StatusServiceUnavailable)
+		return
+	}
 	if err := lr.logsDirWritable(); err != nil {
 		log.Printf("Logs directory is not writable: %v", err)
 		http.Error(w, "logs directory is not writable", http.StatusServiceUnavailable)
@@ -581,22 +640,8 @@ func run() error {
 	defer cancelRun()
 	go receiver.runRetention(runCtx, retentionSweepInterval)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", receiver.handleHealthz)
-	mux.HandleFunc("/readyz", receiver.handleReadyz)
-	mux.HandleFunc("/logs", receiver.handleLogs)
-
 	addr := net.JoinHostPort("0.0.0.0", port)
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-	}
-
+	srv := receiver.server(addr)
 	log.Printf("AI Logs Receiver listening on %s", addr) // #nosec G706 -- addr is built from the PORT environment variable
 	serverErrors := make(chan error, 1)
 	go func() {
@@ -648,4 +693,22 @@ func positiveDurationEnv(name string, fallback time.Duration) (time.Duration, er
 		return 0, fmt.Errorf("%s must be a positive duration", name)
 	}
 	return value, nil
+}
+
+func (receiver *LogReceiver) server(addr string) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", receiver.handleHealthz)
+	mux.HandleFunc("/readyz", receiver.handleReadyz)
+	mux.HandleFunc("/logs", receiver.handleLogs)
+
+	return &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		// Allow another ten seconds for the tenant lock, sync and reply after upload.
+		WriteTimeout:   20 * time.Second,
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 64 << 10,
+	}
 }

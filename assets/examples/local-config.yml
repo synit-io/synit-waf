@@ -1,0 +1,7 @@
+tenants:
+  demo.example.com:
+    upstreams:
+      - url: http://127.0.0.1:5678
+    security:
+      waf_enabled: true
+      paranoia_level: 1

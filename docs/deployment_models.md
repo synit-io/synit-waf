@@ -91,7 +91,7 @@ docker run -d --name synit-waf \
 
 Mounting all of `/etc/waf` hides the packaged rule profiles, so mount individual configuration paths unless you provide your own complete directory. If the WAF manages ACME certificates, mount the configuration and rules read-only but provide a separate writable persistent mount for the configured ACME storage path.
 
-The files under `deploy/self-hosted/` are Compose starting points. They expect `config/config.yml` and `config/tenants.d/` beside the Compose file and mount them individually so the image's bundled `/etc/waf/rules` remains visible. `docker-compose.yml` enables ACME and runs a CrowdSec LAPI; `docker-compose-llm.yml` adds the LLM guard. Both run the containers with a read-only root filesystem and without capabilities. Review their upstream networks, secrets, certificate mounts, and image references before use, and supply secrets through `*_FILE` variables that point at mounted secret files (see [Secrets](#secrets)).
+The files under `deploy/self-hosted/` are Compose starting points. They expect `config/config.yml` and `config/tenants.d/` beside the Compose file and mount their parent directory `./config` read-only at `/etc/waf/config` so the image's bundled `/etc/waf/rules` remains visible. `docker-compose.yml` enables ACME and runs a CrowdSec LAPI; `docker-compose-llm.yml` adds the LLM guard. Both run the containers with a read-only root filesystem and without capabilities. Review their upstream networks, secrets, certificate mounts, and image references before use, and supply secrets through `*_FILE` variables that point at mounted secret files (see [Secrets](#secrets)).
 
 `deploy/log-receiver/docker-compose.yml` runs the optional AI Logs Receiver on its own; the WAF's `logging.log_forwarder` points at it.
 
@@ -135,6 +135,15 @@ The example LoadBalancer Services use `externalTrafficPolicy: Local` to preserve
 
 ### Docker Swarm
 
+CI validates the stack configuration only. For a live smoke test, run
+`bash scripts/test-swarm.sh synit-waf-cluster http://NODE TENANT` on a
+Swarm manager after deployment. Replace `NODE` with a node hosting the
+WAF and `TENANT` with a test tenant forwarding `/` to `http://upstream-app:5678`.
+The script checks both services have their desired replica counts and
+requires an `ok` response within ten seconds. It makes one request with
+no retries and exits nonzero on failure. It does not change the stack
+or test rolling upgrades.
+
 `assets/examples/cluster/` demonstrates a replicated service and upstream. Its stack file is also a template: set the image version and digest, the host bind mounts, routing, and operational controls before production use. The WAF image contains no shell or HTTP client, so health checking belongs at the Swarm ingress or an external load balancer that probes `/livez` with a non-tenant `Host`, or at a monitor on the `operations` network that probes the admin listener.
 
 ## TLS ownership
@@ -163,7 +172,23 @@ Cloudflare DNS-01 is the only DNS provider explicitly integrated. `EDGE_WAF_ADDR
 
 Each instance requires a base `config.yml`. A sibling `tenants.d/` directory can add tenant entries from `.yml` and `.yaml` files; duplicate keys reject the candidate.
 
-The runtime watches the main file and sibling `tenants.d/`. Use an atomic, revisioned deployment process and verify admin `/readyz` after every rollout. Invalid YAML, unknown fields, duplicates, unreadable shards, or dependency construction failures leave the existing runtime active; invalid initial configuration fails startup. On a successful reload every upstream is probed before the new configuration serves traffic, so a reload does not open a window of unknown upstream health.
+The runtime watches the main file and sibling `tenants.d/`. Use an atomic, revisioned deployment process. Readiness alone can reflect the previous working configuration. Invalid YAML, unknown fields, duplicates, unreadable shards, or dependency construction failures leave the existing runtime active; invalid initial configuration fails startup. On a successful reload every upstream is probed before the new configuration serves traffic, so a reload does not open a window of unknown upstream health.
+
+After each rollout, check the admin listener. Require HTTP 200 from
+`/readyz` and check these values on `/metrics` after reconciliation finishes.
+
+- `synit_waf_config_watcher_healthy` and `synit_waf_config_synced` both equal 1.
+- `synit_waf_config_last_success_timestamp_seconds` reflects a load since the rollout began.
+
+Confirm the intended change with a tenant request. The timestamp identifies
+a successful load but does not identify a specific revision.
+
+Both self-hosted Compose templates mount the whole `./config` directory at
+`/etc/waf/config`. Recreate the WAF container once when upgrading from the
+single-file mount. Replace files inside the mounted directory atomically,
+keeping the directory itself in place. Keep unrelated files outside it.
+The ACME template enables ACME. Supply your own `acme.email` and explicitly
+set `acme.agree_tos` in YAML after reviewing the terms.
 
 Hostname keys must be unique across the main file and every shard.
 
@@ -193,7 +218,7 @@ CrowdSec is an external security dependency rather than a repository service. Co
 ## Production checklist
 
 - Pin images by digest and record configuration/rule revisions.
-- Validate configuration (`synit-waf -validate-config`) and run tests before rollout.
+- Validate local assets (`synit-waf -validate-runtime`) and run tests before rollout.
 - Start rule changes in audit mode.
 - Keep secrets outside version-controlled YAML; use `*_FILE` variables for mounted secrets.
 - Restrict source IPs allowed to reach the WAF and the admin listener.

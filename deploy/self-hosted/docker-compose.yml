@@ -9,7 +9,7 @@
 #   crowdsec/              CrowdSec configuration and data
 #
 # ACME needs global_settings.acme.agree_tos: true and acme.email in config.yml
-# (or WAF_GLOBAL_ACME_AGREE_TOS=true and WAF_GLOBAL_ACME_EMAIL below).
+# Set both explicitly before starting this stack.
 services:
   synit-waf:
     # Versioned images are published on Docker Hub only. Pin the digest of the
@@ -20,9 +20,9 @@ services:
       - "443:443"
       # The admin listener has no authentication: loopback only.
       - "127.0.0.1:9090:9090"
+    command: ["-config", "/etc/waf/config/config.yml"]
     volumes:
-      - ./config/config.yml:/etc/waf/config.yml:ro
-      - ./config/tenants.d:/etc/waf/tenants.d:ro
+      - ./config:/etc/waf/config:ro
       - ./certs:/etc/waf/certs:rw
       - ./geoip:/etc/waf/geoip:ro
     secrets:
@@ -31,8 +31,6 @@ services:
       WAF_GLOBAL_LOG_LEVEL: "INFO"
       WAF_GLOBAL_ADMIN_ADDRESS: "0.0.0.0:9090"
       WAF_GLOBAL_ACME_ENABLED: "true"
-      WAF_GLOBAL_ACME_AGREE_TOS: "true"
-      WAF_GLOBAL_ACME_EMAIL: "admin@example.com"
       WAF_GLOBAL_ACME_STORAGE_PATH: "/etc/waf/certs/acme"
       WAF_GLOBAL_TRUST_FORWARDED_FOR: "false"
       # CrowdSec runs on the private Compose network without TLS.

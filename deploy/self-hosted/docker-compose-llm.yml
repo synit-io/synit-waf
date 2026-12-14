@@ -26,9 +26,9 @@ services:
       - "80:80"
       # The admin listener has no authentication: loopback only.
       - "127.0.0.1:9090:9090"
+    command: ["-config", "/etc/waf/config/config.yml"]
     volumes:
-      - ./config/config.yml:/etc/waf/config.yml:ro
-      - ./config/tenants.d:/etc/waf/tenants.d:ro
+      - ./config:/etc/waf/config:ro
       - ./certs:/etc/waf/certs:rw
       - ./geoip:/etc/waf/geoip:ro
     environment:

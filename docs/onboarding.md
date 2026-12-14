@@ -6,6 +6,7 @@ This guide builds Synit WAF, places it in front of a local test service, verifie
 
 - Docker Engine with the Compose plugin
 - Git
+- Python 3
 - `curl`
 - Go 1.27.3 or newer only if running from source
 
@@ -19,7 +20,7 @@ cd synit-waf
 ./scripts/run-docker-e2e.sh
 ```
 
-It builds the current source, starts a local upstream, verifies allowed and blocked traffic, checks readiness and Prometheus metrics, restarts the WAF with audit mode enabled, and removes the containers.
+It builds the current source, starts a local upstream, verifies allowed and blocked traffic, checks readiness and Prometheus metrics, reloads audit mode without restarting, verifies rollback and shard discovery, and removes its containers.
 
 ## Run a persistent local example
 
@@ -108,15 +109,35 @@ docker network rm synit-waf-demo
 
 ## Run from source
 
-Use the same `config.yml`, but change the upstream URL to an application reachable from the host, such as `http://127.0.0.1:5678`. Then run:
+From the repository root, use three terminals. You need Go, Python 3 and
+curl. Stop the Docker demo first if it occupies ports 8080 or 9090.
+
+In terminal 1, serve a temporary page on loopback. Keep this terminal open.
 
 ```bash
-go mod download
-go run ./cmd/synit-waf -config "$PWD/config.yml" -validate-config
-EDGE_WAF_ADDR=127.0.0.1:8080 \
-WAF_GLOBAL_ADMIN_ADDRESS=127.0.0.1:9090 \
-  go run ./cmd/synit-waf -config "$PWD/config.yml"
+demo_dir=$(mktemp -d)
+printf 'upstream-ok\n' > "$demo_dir/index.html"
+python3 -m http.server 5678 --bind 127.0.0.1 --directory "$demo_dir"
 ```
+
+In terminal 2, start the WAF with the [local example](../assets/examples/local-config.yml).
+
+```bash
+export EDGE_WAF_ADDR=127.0.0.1:8080 WAF_GLOBAL_ADMIN_ADDRESS=127.0.0.1:9090
+go run ./cmd/synit-waf -config assets/examples/local-config.yml -validate-runtime
+go run ./cmd/synit-waf -config assets/examples/local-config.yml
+```
+
+In terminal 3, check for `"ready":true` and then `upstream-ok`.
+
+```bash
+curl -fsS http://127.0.0.1:9090/readyz
+curl -fsS -H 'Host: demo.example.com' http://127.0.0.1:8080/
+```
+
+Press Ctrl+C in terminals 2 and 1. In terminal 2 run
+`unset EDGE_WAF_ADDR WAF_GLOBAL_ADMIN_ADDRESS`. In terminal 1 run
+`rm "$demo_dir/index.html" && rmdir "$demo_dir"`.
 
 `EDGE_WAF_CONFIG` can set the default configuration path. `EDGE_WAF_ADDR` changes the plain HTTP listener and defaults to `:80`. The public and admin addresses must differ.
 

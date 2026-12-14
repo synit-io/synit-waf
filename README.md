@@ -90,6 +90,7 @@ An allow-listed IP skips GeoIP, both rate limits, and request inspection (step 8
 
 - Docker Engine with the Compose plugin
 - Git
+- Python 3
 - `curl`
 
 Go 1.27.3 or newer is required only when building or running from source.
@@ -176,7 +177,7 @@ In audit mode every matched rule with the `log` action is written to the applica
 ```bash
 make build
 ./bin/synit-waf -version
-./bin/synit-waf -config /absolute/path/config.yml -validate-config
+./bin/synit-waf -config /absolute/path/config.yml -validate-runtime
 EDGE_WAF_ADDR=127.0.0.1:8080 ./bin/synit-waf -config /absolute/path/config.yml
 ```
 
@@ -293,6 +294,8 @@ The optional coordinator shares per-tenant, per-client rate-limit checks across 
 On the public listener a request for a tenant host is always proxied, including `/livez` and `/healthz`, so an application's own health endpoint is not shadowed. Point probes at the admin listener, or send a `Host` that is not a tenant (a pod IP works).
 
 The admin listener defaults to `127.0.0.1:9090`. Keep it on a private operations network.
+
+The admin metrics also expose watcher health, last successful reload, pending certificate registrations and [dependency status](./docs/configuration.md#reload-and-validation-behavior).
 
 Metrics:
 

@@ -91,6 +91,7 @@ Flags and environment variables:
 
 - `-config`: configuration file path; default `/etc/waf/config.yml`
 - `-validate-config`: validate and exit
+- `-validate-runtime`: additionally prepare local runtime assets without starting servers or probing dependencies
 - `-version`: print version and exit
 - `EDGE_WAF_CONFIG`: default configuration path
 - `EDGE_WAF_ADDR`: plain HTTP listen address; default `:80`; must differ from `global_settings.admin_address`
@@ -223,3 +224,23 @@ A tag with a pre-release suffix (`v1.1.0-rc.1`) is published as a pre-release. T
 - publishes a GitHub Release whose notes are the grouped commit list plus the image references, together with the binaries, `THIRD_PARTY_NOTICES.txt`, `manifest.json`, `SHA256SUMS`, and a build provenance attestation for the checksums.
 
 `workflow_dispatch` with an existing tag reruns the release for that tag. Rerunning an older tag never moves `latest`. After completion, verify the release notes, assets, image architectures, and tags.
+
+The Docker job runs `python3 scripts/test-docker-isolation.py`. It starts two
+concurrent scenarios, interrupts one after startup and checks both projects
+for leftover containers, networks, volumes, local images and temporary files.
+Use `make test-e2e-docker` for one complete scenario. Both need Docker Compose
+v2 or later, Python 3 and curl.
+
+The test derives WAF service settings from both rendered self-hosted templates.
+It keeps the command, admin override, read-only root, temporary filesystem and
+capability restrictions. It substitutes the local build, temporary mounts,
+ephemeral loopback ports and an echo upstream. It disables ACME and uses no external services or real credentials.
+The LLM template keeps its token environment mapping and calls a local
+HTTP substitute returning a fixed high score. The test verifies a denial
+and a successful guard observation. It does not exercise ONNX inference
+or token verification by the guard. `TestCertificateAcquisitionRecovery`
+exercises CertMagic storage, failed issuance and a successful retry using
+a temporary local issuer without contacting a public certificate authority. Both services must start and route traffic.
+The second also exercises atomic reload, rollback, shard creation, replacement
+and deletion, and graceful shutdown. CI also runs `-validate-runtime` against
+the basic example before deployment tests.

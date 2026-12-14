@@ -378,7 +378,7 @@ func splitChunks(text string, chunkBytes, overlapBytes int) []string {
 // runeBoundary moves index back to the start of the rune it points into. Invalid UTF-8
 // has no boundary within reach; the index is then returned unchanged.
 func runeBoundary(text string, index int) int {
-	for i := index; i > 0 && i > index-utf8.UTFMax; i-- {
+	for i := index; i >= 0 && i > index-utf8.UTFMax; i-- {
 		if utf8.RuneStart(text[i]) {
 			return i
 		}
@@ -469,8 +469,8 @@ func loadConfig() (guardConfig, error) {
 	if math.IsNaN(cfg.threshold) || math.IsInf(cfg.threshold, 0) || cfg.threshold <= 0 || cfg.threshold >= 1 || cfg.maxRequestBytes <= 0 || cfg.maxTexts <= 0 || cfg.maxTextBytes <= 0 || cfg.maxInferenceTime <= 0 || cfg.maxConcurrentRequests <= 0 {
 		return guardConfig{}, errors.New("inference limits must be positive and INJECTION_THRESHOLD must be between 0 and 1")
 	}
-	if cfg.chunkBytes <= 0 || cfg.chunkOverlap <= 0 || cfg.chunkOverlap >= cfg.chunkBytes {
-		return guardConfig{}, errors.New("CHUNK_BYTES and CHUNK_OVERLAP_BYTES must be positive and CHUNK_OVERLAP_BYTES must be smaller than CHUNK_BYTES")
+	if cfg.chunkBytes < utf8.UTFMax || cfg.chunkOverlap <= 0 || cfg.chunkOverlap >= cfg.chunkBytes {
+		return guardConfig{}, errors.New("CHUNK_BYTES must be at least 4 and CHUNK_OVERLAP_BYTES must be positive and smaller than CHUNK_BYTES")
 	}
 	return cfg, nil
 }

@@ -8,11 +8,11 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -563,6 +563,12 @@ func TestClassifyRejectsUnexpectedModelOutput(t *testing.T) {
 }
 
 func TestClassifyTimeoutKeepsSlotUntilInferenceEnds(t *testing.T) {
+	// synctest waits for this test's goroutines to exit and detects leaked
+	// blocked workers without counting unrelated goroutines in the process.
+	synctest.Test(t, testClassifyTimeout)
+}
+
+func testClassifyTimeout(t *testing.T) {
 	release := make(chan struct{})
 	var started, running, maxRunning atomic.Int32
 	runCtxErr := make(chan error, 1)
@@ -595,7 +601,6 @@ func TestClassifyTimeoutKeepsSlotUntilInferenceEnds(t *testing.T) {
 		return err
 	}
 
-	baseline := runtime.NumGoroutine()
 	if err := classify(20 * time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected the caller's deadline error, got %v", err)
 	}
@@ -624,9 +629,7 @@ func TestClassifyTimeoutKeepsSlotUntilInferenceEnds(t *testing.T) {
 	if got := started.Load(); got != 1 {
 		t.Fatalf("expected no model run behind the abandoned inference, got %d runs", got)
 	}
-	if got := runtime.NumGoroutine(); got > baseline+1 {
-		t.Fatalf("timed-out callers left goroutines behind: %d before, %d after", baseline, got)
-	}
+	synctest.Wait()
 
 	close(release)
 	if err := <-runCtxErr; err != nil {
@@ -634,6 +637,9 @@ func TestClassifyTimeoutKeepsSlotUntilInferenceEnds(t *testing.T) {
 	}
 	if err := classify(5 * time.Second); err != nil {
 		t.Fatalf("classify after release: %v", err)
+	}
+	if got := started.Load(); got != 2 {
+		t.Fatalf("expected exactly two model runs, got %d", got)
 	}
 	if got := maxRunning.Load(); got != 1 {
 		t.Fatalf("expected serialized inference, saw %d concurrent runs", got)
@@ -826,6 +832,7 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		"timeout malformed":        {"MAX_INFERENCE_TIMEOUT": "10"},
 		"timeout not positive":     {"MAX_INFERENCE_TIMEOUT": "0s"},
 		"no concurrency":           {"MAX_CONCURRENT_REQUESTS": "-1"},
+		"below rune width":         {"CHUNK_BYTES": "3", "CHUNK_OVERLAP_BYTES": "1"},
 		"chunk not positive":       {"CHUNK_BYTES": "0"},
 		"overlap not positive":     {"CHUNK_OVERLAP_BYTES": "0"},
 		"overlap equals chunk":     {"CHUNK_BYTES": "256", "CHUNK_OVERLAP_BYTES": "256"},
@@ -840,4 +847,51 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkChunkBoundaries(t *testing.T, text string, size, overlap int) {
+	t.Helper()
+	chunks := splitChunks(text, size, overlap)
+	offset := 0
+	for i, chunk := range chunks {
+		if !utf8.ValidString(chunk) || len(chunk) > size || !strings.HasPrefix(text[offset:], chunk) {
+			t.Fatalf("invalid chunk %d at byte %d (size %d, overlap %d)", i, offset, size, overlap)
+		}
+		if i+1 == len(chunks) {
+			if offset+len(chunk) != len(text) {
+				t.Fatal("missing suffix")
+			}
+			break
+		}
+		// The next chunk must advance without skipping any input.
+		_, step := utf8.DecodeRuneInString(chunk)
+		next := offset + len(chunk) - overlap
+		for next > offset && !utf8.RuneStart(text[next]) {
+			next--
+		}
+		offset = max(offset+step, next)
+	}
+}
+
+func TestLeadingMultibyteChunks(t *testing.T) {
+	for _, text := range []string{"🦊a", "東京🙂αabc🦊", "å🙂hello世界"} {
+		for size := 4; size <= 10; size++ {
+			for overlap := 1; overlap < size; overlap++ {
+				checkChunkBoundaries(t, text, size, overlap)
+			}
+		}
+	}
+}
+
+func FuzzChunkBoundaries(f *testing.F) {
+	f.Add("🦊a", uint8(0), uint8(0))
+	f.Add("東京🦊", uint8(1), uint8(3))
+	f.Add("a🦊東京å🙂", uint8(0), uint8(2))
+	f.Fuzz(func(t *testing.T, text string, width, overlap uint8) {
+		if !utf8.ValidString(text) || len(text) > 8192 {
+			return
+		}
+		size := utf8.UTFMax + int(width)
+		checkChunkBoundaries(t, text, size, 1+int(overlap)%(size-1))
+	})
 }

@@ -32,7 +32,7 @@ Startup fails when the model cannot load, does not expose exactly two labels, or
 - `MAX_REQUEST_BYTES`: HTTP request limit; default `1048576`.
 - `MAX_TEXTS`: maximum texts per call and maximum sequences per model run; default `32`.
 - `MAX_TEXT_BYTES`: maximum bytes per text; default `8192`.
-- `CHUNK_BYTES`: maximum bytes per scored chunk; default `510`. See [Long texts](#long-texts).
+- `CHUNK_BYTES`: maximum bytes per scored chunk; minimum 4 to fit any UTF-8 character, default `510`. See [Long texts](#long-texts).
 - `CHUNK_OVERLAP_BYTES`: bytes shared by consecutive chunks; default `64`. Must be positive and smaller than `CHUNK_BYTES`.
 - `MAX_INFERENCE_TIMEOUT`: server-side deadline for all model runs of one request; default `10s`.
 - `MAX_CONCURRENT_REQUESTS`: admitted requests including inference waiters; default `8`. Excess requests receive `503` with `Retry-After`.
@@ -83,7 +83,7 @@ How the WAF uses the guard:
 
 The tokenizer truncates every input at the model's token window (`max_position_embeddings`, often 512 tokens) without an error. Text behind the window would never be scored, so the guard splits each text longer than `CHUNK_BYTES` into overlapping chunks, scores every chunk, and reports the highest chunk score as the score of that text. The response still holds exactly one score per submitted text, in input order.
 
-Chunks are cut in bytes on UTF-8 character boundaries because counting tokens would need a tokenizer pass of its own. Choose `CHUNK_BYTES` so that one chunk always fits the token window of your model. Token-dense input such as non-Latin scripts, base64, or symbol runs can reach one token per byte, and a chunk that exceeds the window is truncated silently again. An attacker controls the text, so the default is the only value that can never be truncated on a 512-token model: the token window minus the special tokens, `510`. A larger value such as `1024` halves the number of chunks for English prose at roughly four bytes per token, but it lets dense filler push a payload out of the scored window. Raise it only for a model with a larger window.
+Chunks are cut in bytes on UTF-8 character boundaries, including when a multibyte character starts the text, because counting tokens would need a tokenizer pass of its own. Choose `CHUNK_BYTES` so that one chunk always fits the token window of your model. Token-dense input such as non-Latin scripts, base64, or symbol runs can reach one token per byte, and a chunk that exceeds the window is truncated silently again. An attacker controls the text, so the default is the largest conservative byte budget for a 512-token model with at most one token per byte: the token window minus the special tokens, `510`. A larger value such as `1024` halves the number of chunks for English prose at roughly four bytes per token, but it lets dense filler push a payload out of the scored window. Raise it only for a model with a larger window.
 
 `CHUNK_OVERLAP_BYTES` decides how large a phrase may be and still be seen whole by one chunk when it straddles a cut. Keep it well below `CHUNK_BYTES`: a text produces about `len / (CHUNK_BYTES - CHUNK_OVERLAP_BYTES)` chunks, chunks run in batches of at most `MAX_TEXTS`, and all batches of a request share one inference deadline.
 
@@ -152,3 +152,5 @@ CGO_ENABLED=0 go build ./...
 CGO_ENABLED=0 go vet ./...
 go test -race -count=1 ./...
 ```
+
+To exercise UTF-8 boundaries beyond the regression seeds, run `go test -run=^$ -fuzz=FuzzChunkBoundaries -fuzztime=30s` in the guard module.

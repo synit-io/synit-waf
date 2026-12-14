@@ -12,64 +12,84 @@ import (
 
 // WatchConfig watches the main config and tenant shards for changes.
 func WatchConfig(ctx context.Context, registry *SafeWAFRegistry, path string, h *ProxyHandler) {
-	watchConfig(ctx, registry, path, h, nil)
+	watchConfig(ctx, registry, path, h, nil, fsnotify.NewWatcher)
 }
 
-func watchConfig(ctx context.Context, registry *SafeWAFRegistry, path string, h *ProxyHandler, ready chan<- struct{}) {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		ErrorLog.Errorf("Failed to create config watcher: %v", err)
+func watchConfig(ctx context.Context, registry *SafeWAFRegistry, path string, h *ProxyHandler, ready chan<- struct{}, newWatcher func() (*fsnotify.Watcher, error)) {
+	delay := 100 * time.Millisecond
+
+	for ctx.Err() == nil {
+		started := time.Now()
+		err := watchOnce(ctx, registry, path, h, ready, newWatcher)
+		ready = nil
+		watcherHealthy.Set(0)
+		configSynced.Set(0)
+		if ctx.Err() != nil {
+			return
+		}
+		ErrorLog.Errorf("Configuration watch interrupted: %v; retrying", err)
+
+		if time.Since(started) > 30*time.Second {
+			delay = 100 * time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+			delay = min(delay*2, 5*time.Second)
+		}
+	}
+}
+
+// Rebuild all watches after errors because events may have been lost.
+func watchOnce(ctx context.Context, registry *SafeWAFRegistry, path string, h *ProxyHandler, ready chan<- struct{}, newWatcher func() (*fsnotify.Watcher, error)) error {
+	defer func() {
 		if ready != nil {
 			close(ready)
 		}
-		return
+	}()
+	watcher, err := newWatcher()
+	if err != nil {
+		return err
 	}
 	defer func() { _ = watcher.Close() }()
-
 	mainPath, err := filepath.Abs(path)
 	if err != nil {
-		ErrorLog.Errorf("Failed to resolve config path: %v", err)
-		if ready != nil {
-			close(ready)
-		}
-		return
+		return err
 	}
 	configDir := filepath.Dir(mainPath)
 	tenantsDir := filepath.Join(configDir, "tenants.d")
-	watched := make(map[string]bool)
-	addWatch := func(directory string) error {
-		if watched[directory] {
-			return nil
-		}
-		if err := watcher.Add(directory); err != nil {
-			return err
-		}
-		watched[directory] = true
-		return nil
-	}
-	if err := addWatch(configDir); err != nil {
-		ErrorLog.Errorf("Failed to watch config directory: %v", err)
-		if ready != nil {
-			close(ready)
-		}
-		return
+	if err := watcher.Add(configDir); err != nil {
+		return err
 	}
 	if info, err := os.Stat(tenantsDir); err == nil && info.IsDir() {
-		if err := addWatch(tenantsDir); err != nil {
-			ErrorLog.Errorf("Failed to watch tenant shard directory: %v", err)
-			if ready != nil {
-				close(ready)
+		if err := watcher.Add(tenantsDir); err != nil {
+			return err
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	watcherHealthy.Set(1)
+	reconcile := func() {
+		if err := registry.reload(ctx, mainPath, h); err != nil {
+			configSynced.Set(0)
+			if ctx.Err() == nil {
+				ErrorLog.Errorf("Failed to reconcile configuration: %v", err)
 			}
 			return
 		}
+		configSynced.Set(1)
 	}
+	// Changes made between initial load and registration have no event.
+	reconcile()
 	if ready != nil {
 		close(ready)
+		ready = nil
 	}
-
 	var timer *time.Timer
 	var timerC <-chan time.Time
 	scheduleReload := func() {
+		configSynced.Set(0)
 		if timer == nil {
 			timer = time.NewTimer(100 * time.Millisecond)
 		} else {
@@ -92,27 +112,25 @@ func watchConfig(ctx context.Context, registry *SafeWAFRegistry, path string, h 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case event, ok := <-watcher.Events:
 			if !ok {
-				return
+				return fsnotify.ErrClosed
 			}
 			eventPath, err := filepath.Abs(event.Name)
 			if err != nil {
 				continue
 			}
+			if eventPath == configDir && event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+				return os.ErrNotExist
+			}
 			if eventPath == tenantsDir {
-				if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
-					delete(watched, tenantsDir)
-				}
 				if event.Op&fsnotify.Create != 0 {
-					if err := addWatch(tenantsDir); err != nil {
-						ErrorLog.Errorf("Failed to watch new tenant shard directory: %v", err)
+					if err := watcher.Add(tenantsDir); err != nil {
+						return err
 					}
 				}
-				if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) != 0 {
-					scheduleReload()
-				}
+				scheduleReload()
 				continue
 			}
 			isMain := eventPath == mainPath
@@ -124,14 +142,12 @@ func watchConfig(ctx context.Context, registry *SafeWAFRegistry, path string, h 
 		case <-timerC:
 			timerC = nil
 			ErrorLog.Info("Configuration changed. Reloading...")
-			if err := registry.Reload(mainPath, h); err != nil {
-				ErrorLog.Errorf("Failed to reload configuration: %v", err)
-			}
+			reconcile()
 		case err, ok := <-watcher.Errors:
 			if !ok {
-				return
+				return fsnotify.ErrClosed
 			}
-			ErrorLog.Errorf("Config watcher error: %v", err)
+			return err
 		}
 	}
 }

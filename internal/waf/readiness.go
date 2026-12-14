@@ -24,25 +24,19 @@ func (h *ProxyHandler) ReadinessReport() ReadinessReport {
 
 	h.registry.RLock()
 	configured := len(h.registry.mapping)
-	tenantNames := make([]string, 0, configured)
-	for tenantName := range h.registry.mapping {
-		tenantNames = append(tenantNames, tenantName)
-	}
-	h.registry.RUnlock()
-
+	defer h.registry.RUnlock()
 	report.ConfiguredTenants = configured
 	if configured == 0 {
 		report.Reasons = append(report.Reasons, "no tenants are configured")
 	}
 
-	for _, tenantName := range tenantNames {
-		stateValue, ok := h.tenantStates.Load(tenantName)
-		if !ok {
+	for tenantName, entry := range h.registry.mapping {
+		state := entry.state
+		if state == nil {
 			report.Reasons = append(report.Reasons, "tenant "+tenantName+" has no upstream state")
 			continue
 		}
 
-		state := stateValue.(*TenantState)
 		if len(state.upstreams) == 0 {
 			report.Reasons = append(report.Reasons, "tenant "+tenantName+" has no configured upstreams")
 			continue

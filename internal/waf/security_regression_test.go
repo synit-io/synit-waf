@@ -143,8 +143,7 @@ func newHeaderProbeProxy(t *testing.T, configure func(*Tenant)) (*httptest.Serve
 	if err != nil {
 		t.Fatalf("build tenant state: %v", err)
 	}
-	registry.mapping["api.example.com"] = Entry{Tenant: tenant}
-	proxy.tenantStates.Store("api.example.com", state)
+	registry.mapping["api.example.com"] = Entry{Tenant: tenant, state: state}
 	t.Cleanup(func() { _ = proxy.Close() })
 	server := httptest.NewServer(NewPublicHTTPHandler(proxy))
 	t.Cleanup(server.Close)
@@ -564,10 +563,10 @@ func TestRateLimitGroupsIPv6ClientsBySlash64(t *testing.T) {
 	h := NewProxyHandler(NewWAFRegistry())
 	t.Cleanup(func() { _ = h.Close() })
 	policy := RateLimitPolicy{RequestsPerMinute: 1, Burst: 1}
-	if !h.allowRateLimitedRequest("api.example.com", "2001:db8:1:2::1", policy) {
+	if !h.allowRateLimitedRequest(h.coordinator.Load(), "api.example.com", "2001:db8:1:2::1", policy) {
 		t.Fatal("expected the first request to pass")
 	}
-	if h.allowRateLimitedRequest("api.example.com", "2001:db8:1:2::2", policy) {
+	if h.allowRateLimitedRequest(h.coordinator.Load(), "api.example.com", "2001:db8:1:2::2", policy) {
 		t.Fatal("expected a second address of the same /64 to share the limit")
 	}
 }
@@ -691,4 +690,82 @@ func counterValue(t *testing.T, counter prometheus.Counter) float64 {
 		t.Fatalf("read counter: %v", err)
 	}
 	return metric.GetCounter().GetValue()
+}
+
+func TestEnforcementMetricsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		policy SecurityPolicy
+		code   int
+	}{
+		{"jwt", SecurityPolicy{JWTValidation: JWTValidationConfig{Enabled: true}}, 401},
+		{"graphql", SecurityPolicy{GraphQL: GraphQLProtection{Enabled: true, MaxBatchedQueries: 1}}, 403},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			const host = "metrics.example.com"
+			h := NewProxyHandler(NewWAFRegistry())
+			defer func() { _ = h.Close() }()
+			h.registry.mapping[host] = Entry{Tenant: Tenant{Security: tc.policy}}
+			counter := blockedTotal.WithLabelValues(tc.source, host)
+			before := counterValue(t, counter)
+			req := httptest.NewRequest(http.MethodPost, "http://"+host+"/graphql", strings.NewReader(`[{"query":"{a}"},{"query":"{b}"}]`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.code || counterValue(t, counter) != before+1 {
+				t.Fatalf("status %d or incorrect counter", w.Code)
+			}
+		})
+	}
+}
+
+func TestDependencyMetricsRecover(t *testing.T) {
+	var status atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(int(status.Load())) }))
+	defer server.Close()
+	hook := newWebhookLogHook(server.URL, "", 1, 1, time.Second)
+	defer func() { _ = hook.Close() }()
+	for _, code := range []int{503, 200} {
+		status.Store(int32(code))
+		hook.send([]byte("{}\n"), 1)
+		var metric dto.Metric
+		if err := dependencyHealthy.WithLabelValues("log_forwarding", "global").Write(&metric); err != nil {
+			t.Fatal(err)
+		}
+		if (metric.GetGauge().GetValue() == 1) != (code == 200) {
+			t.Fatalf("status %d", code)
+		}
+	}
+}
+
+func TestGraphQLMetricIsolation(t *testing.T) {
+	const host = "graphql.example.com"
+	h := NewProxyHandler(NewWAFRegistry())
+	defer func() { _ = h.Close() }()
+	h.registry.mapping[host] = Entry{Tenant: Tenant{Security: SecurityPolicy{GraphQL: GraphQLProtection{Enabled: true, MaxQueryBytes: 3}}}}
+	for _, tc := range []struct {
+		method, path, media, body string
+		code                      int
+	}{
+		{"GET", "/graphql?query=%7Bname%7D", "", "", 403},
+		{"POST", "/graphql", "application/graphql", "{name}", 403},
+		{"POST", "/graphql", "application/json", `{"query":"{name}"}`, 403},
+		{"POST", "/graphql", "application/graphql", strings.Repeat("x", 100), 413},
+	} {
+		h.requestBodyLimit.Store(64)
+		policy, oversize := blockedTotal.WithLabelValues("graphql", host), blockedTotal.WithLabelValues("graphql_oversize", host)
+		before, large := counterValue(t, policy), counterValue(t, oversize)
+		req := httptest.NewRequest(tc.method, "http://"+host+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", tc.media)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if tc.code == 413 {
+			large++
+		} else {
+			before++
+		}
+		if w.Code != tc.code || counterValue(t, policy) != before || counterValue(t, oversize) != large {
+			t.Errorf("%s %s: unexpected counters or status %d", tc.method, tc.media, w.Code)
+		}
+	}
 }

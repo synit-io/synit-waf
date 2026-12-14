@@ -100,8 +100,7 @@ func TestResponseMaskingOversizeReturnsBadGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build tenant state: %v", err)
 	}
-	registry.mapping["api.example.com"] = Entry{Tenant: tenant}
-	h.tenantStates.Store("api.example.com", state)
+	registry.mapping["api.example.com"] = Entry{Tenant: tenant, state: state}
 
 	req := httptest.NewRequest(http.MethodGet, "http://api.example.com/data", nil)
 	req.Host = "api.example.com"
@@ -131,8 +130,7 @@ func TestResponseMaskingStripsRangeBeforeProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build state: %v", err)
 	}
-	registry.mapping["api.example.com"] = Entry{Tenant: tenant}
-	h.tenantStates.Store("api.example.com", state)
+	registry.mapping["api.example.com"] = Entry{Tenant: tenant, state: state}
 	req := httptest.NewRequest(http.MethodGet, "http://api.example.com/data", nil)
 	req.Host = "api.example.com"
 	req.Header.Set("Range", "bytes=7-12")

@@ -128,10 +128,10 @@ func TestRateLimitBlocksExcessRequests(t *testing.T) {
 		Burst:             1,
 	}
 
-	if !h.allowRateLimitedRequest("api.example.com", "127.0.0.1", policy) {
+	if !h.allowRateLimitedRequest(h.coordinator.Load(), "api.example.com", "127.0.0.1", policy) {
 		t.Fatal("expected first request to pass rate limiter")
 	}
-	if h.allowRateLimitedRequest("api.example.com", "127.0.0.1", policy) {
+	if h.allowRateLimitedRequest(h.coordinator.Load(), "api.example.com", "127.0.0.1", policy) {
 		t.Fatal("expected second immediate request to be rate limited")
 	}
 }
@@ -145,7 +145,7 @@ func TestRateLimitConcurrentFirstRequestsShareLimiter(t *testing.T) {
 	for range 32 {
 		workers.Go(func() {
 			<-start
-			if h.allowRateLimitedRequest("api.example.com", "127.0.0.1", policy) {
+			if h.allowRateLimitedRequest(h.coordinator.Load(), "api.example.com", "127.0.0.1", policy) {
 				allowed.Add(1)
 			}
 		})

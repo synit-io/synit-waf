@@ -128,13 +128,13 @@ func TestReloadKeepsRateLimitersWhenPolicyIsUnchanged(t *testing.T) {
 		t.Fatalf("reload: %v", err)
 	}
 	policy := RateLimitPolicy{RequestsPerMinute: 1, Burst: 1}
-	if !h.allowRateLimitedRequest("api.example.com", "192.0.2.1", policy) {
+	if !h.allowRateLimitedRequest(h.coordinator.Load(), "api.example.com", "192.0.2.1", policy) {
 		t.Fatal("expected the first request to pass")
 	}
 	if err := h.registry.Reload(path, h); err != nil {
 		t.Fatalf("second reload: %v", err)
 	}
-	if h.allowRateLimitedRequest("api.example.com", "192.0.2.1", policy) {
+	if h.allowRateLimitedRequest(h.coordinator.Load(), "api.example.com", "192.0.2.1", policy) {
 		t.Fatal("expected a reload not to reset the client's rate limit")
 	}
 }
@@ -248,12 +248,12 @@ func TestHTTPHealthCheckUsesConfiguredPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build tenant state: %v", err)
 	}
-	h.performCheck(state.upstreams[0])
+	h.performCheck(t.Context(), state.upstreams[0])
 	if !state.upstreams[0].isHealthy.Load() || paths.Load() != "/ready" {
 		t.Fatalf("expected a healthy HTTP check on /ready, got path %v", paths.Load())
 	}
 	healthy.Store(false)
-	h.performCheck(state.upstreams[0])
+	h.performCheck(t.Context(), state.upstreams[0])
 	if state.upstreams[0].isHealthy.Load() {
 		t.Fatal("expected a 503 health response to mark the upstream unhealthy")
 	}
@@ -279,11 +279,11 @@ func TestCrowdSecDecisionsAreCached(t *testing.T) {
 	h := NewProxyHandler(NewWAFRegistry())
 	t.Cleanup(func() { _ = h.Close() })
 	for range 3 {
-		banned, err := h.crowdSecBanned(t.Context(), bouncer, "203.0.113.66")
+		banned, err := h.crowdSecBanned(t.Context(), bouncer, h.crowdsecCache, time.Duration(h.crowdsecCacheTTL.Load()), "203.0.113.66")
 		if err != nil || !banned {
 			t.Fatalf("expected a banned verdict, got %v, %v", banned, err)
 		}
-		clean, err := h.crowdSecBanned(t.Context(), bouncer, "198.51.100.1")
+		clean, err := h.crowdSecBanned(t.Context(), bouncer, h.crowdsecCache, time.Duration(h.crowdsecCacheTTL.Load()), "198.51.100.1")
 		if err != nil || clean {
 			t.Fatalf("expected a clean verdict, got %v, %v", clean, err)
 		}
@@ -293,7 +293,7 @@ func TestCrowdSecDecisionsAreCached(t *testing.T) {
 	}
 
 	h.crowdsecCacheTTL.Store(0)
-	if _, err := h.crowdSecBanned(t.Context(), bouncer, "198.51.100.1"); err != nil {
+	if _, err := h.crowdSecBanned(t.Context(), bouncer, h.crowdsecCache, time.Duration(h.crowdsecCacheTTL.Load()), "198.51.100.1"); err != nil {
 		t.Fatalf("uncached lookup: %v", err)
 	}
 	if got := calls.Load(); got != 3 {

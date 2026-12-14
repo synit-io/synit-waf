@@ -89,7 +89,7 @@ global_settings:
 - `read_timeout`, `write_timeout`, and `idle_timeout` use Go duration syntax. Zero read/idle values use `15s`/`60s`. A zero write timeout remains disabled and is required for long-lived SSE; WebSocket upgrades are supported.
 - `admin_address` is the dedicated listener for `/livez`, `/healthz`, `/readyz`, and `/metrics`; it defaults to `127.0.0.1:9090`. Keep it private and distinct from the public listener.
 - `upstream_transport.max_idle_conns_per_host` is the number of idle keep-alive connections kept per upstream; zero uses `64`. `upstream_transport.max_conns_per_host` caps all connections per upstream, including those in use; `0` means unlimited. When the cap is reached, further requests wait for a free connection. Every upstream has its own transport, so both values apply per upstream URL. Negative values are rejected.
-- `global_rate_limit.requests_per_minute` enables one process-wide token bucket when greater than zero. `burst` must then be greater than zero. Both fields must be non-negative; zero requests per minute disables this limit.
+- `global_rate_limit.requests_per_minute` enables one process-wide token bucket when greater than zero. `burst` must then be greater than zero. Both fields must be non-negative. Zero requests per minute disables this limit. Reloads and watcher reconciliation preserve consumed capacity when rate and burst are unchanged. Changing either setting or re-enabling the limit starts a fresh bucket.
 - `trust_forwarded_for` requires at least one `trusted_proxy_cidrs` entry. Forwarded hops are accepted only when the socket peer and intervening rightmost hops are trusted; otherwise the socket peer is the client. See [Headers sent to the upstream](#headers-sent-to-the-upstream).
 - `ip_sets.allow_list`, `ip_sets.block_list`, and `trusted_proxy_cidrs` accept individual IPv4/IPv6 addresses or CIDRs. Invalid entries reject configuration. The block list is evaluated first. An allow-listed IP bypasses global and tenant rate limits, GeoIP, Coraza, GraphQL, and LLM inspection, but not host matching, JWT, Basic Auth, or CrowdSec.
 
@@ -384,7 +384,7 @@ rate_limit:
   burst: 120
 ```
 
-The token-bucket key is tenant plus client. IPv4 clients are keyed by address. IPv6 clients are grouped by their `/64` prefix, because a single subscriber normally controls a whole `/64`. Both fields must be non-negative. A positive request rate requires a positive burst; a positive burst requires a positive request rate. `requests_per_minute: 0` disables the limit. Buckets live in an in-memory cache of up to 10,000 tenant-client keys that expire after ten minutes without traffic. Limiters survive a configuration reload as long as `requests_per_minute` and `burst` of the tenant are unchanged; a changed policy starts with fresh buckets. When the coordinator is enabled, these checks are shared; coordinator failures fall back to the local cache.
+Local and coordinator token buckets use the tenant, client, rate and burst. Changing either limit selects a separate bucket. Returning to a previous policy reuses its remaining capacity until eviction or expiry. Overlapping requests cannot reset another policy’s bucket. Upgrade coordinator leaders first for this behavior. IPv4 clients are keyed by address. IPv6 clients are grouped by their `/64` prefix, because a single subscriber normally controls a whole `/64`. Both fields must be non-negative. A positive request rate requires a positive burst; a positive burst requires a positive request rate. `requests_per_minute: 0` disables the limit. Buckets live in an in-memory cache of up to 10,000 tenant-client-policy combinations. Local buckets expire after ten minutes. The coordinator removes idle buckets during periodic cleanup. When the coordinator is enabled, these checks are shared; coordinator failures fall back to the local cache.
 
 #### Response masking
 
@@ -503,6 +503,7 @@ Startup controls:
 - `EDGE_WAF_CONFIG`: default path used by `-config`; the flag wins when both are supplied.
 - `EDGE_WAF_ADDR`: plain HTTP listen address; default `:80`. ACME mode does not use it. It must differ from `admin_address`; the process refuses to start when both are the same.
 - `-validate-config`: validate and exit.
+- `-validate-runtime`: also check public and admin listener syntax and address conflicts, compile enabled Coraza rules and includes, read block pages, construct upstream transports, open required GeoIP databases and validate coordinator TLS locally. Run under the deployment identity with the same mounts and environment. Bracketed hosts must be valid IPv6 literals. Equivalent IPv6 spellings and IPv4-mapped IPv6 literals are compared as IP addresses. Platform-specific binding restrictions are checked only at startup. It does not resolve listener hostnames, check whether ports are already in use, start listeners, issue certificates, test log delivery or probe dependencies.
 - `-version`: print the build version and exit.
 
 The following environment variables are parsed by `ApplyEnvOverrides`:
@@ -564,9 +565,36 @@ On startup, invalid main YAML, invalid configuration, a missing `block_page_path
 
 When watched configuration changes, Synit WAF constructs and validates replacement policy, upstream, CrowdSec, GeoIP, and coordinator state, probes every upstream once, and then publishes everything in one synchronized step. A failed reload is logged, counted in `synit_waf_config_reload_total{result="failure"}`, and the previous runtime stays active. Logging sinks, listener addresses, server timeouts, and the ACME account settings are startup-scoped and require restart.
 
-What survives a reload: Coraza instances whose directives and rule files are unchanged, per-tenant rate limiters whose policy is unchanged, and the JWKS cache. What is emptied: the CrowdSec decision cache, the Basic Auth cache, and the LLM score cache.
+Each request keeps the tenant policy, compiled rules, upstream pool, client
+address policy, body and masking limits, dependency failure mode and service
+references it received at entry. Reloads do not wait for streaming responses.
+Each old pool releases idle connections after its last request finishes.
+Upstream metrics remain until the final active or draining pool using the
+same tenant and upstream labels retires. Counters, caches and rate limiter state are shared
+where the configuration allows it.
 
-With ACME enabled, tenants added by a reload get certificates in the background. Changing `acme.enabled` is rejected on reload.
+Initial probes update upstream health metrics only when the replacement runtime is published. Discarded probes leave the active gauges unchanged.
+
+The watcher rereads the configuration after installing its watches, including
+at startup. This adds a load and upstream probes to startup. If monitoring
+fails, watches are rebuilt with exponential backoff from 100 ms to 5 s.
+An installed watcher can still have an unapplied edit. Check both
+`synit_waf_config_watcher_healthy` and `synit_waf_config_synced` after rollout.
+A rejected edit leaves the previous runtime serving traffic. Shutdown cancels
+probes and waits for the watcher before releasing runtime resources.
+
+With ACME enabled, startup waits for certificates. Reload publishes the
+tenant immediately and manages its certificate in the background. Up to
+four domains load or obtain certificates at once. Each failure retries
+after one minute, doubling up to 24 hours. A successful configuration reload
+can trigger an earlier retry. Removing a pending domain cancels the job.
+A successful job means CertMagic loaded or obtained a managed certificate.
+Check pending domains and failure counts separately from configuration
+success. These metrics do not track later renewals or verify external TLS
+reachability. CertMagic handles renewal. Changing `acme.enabled` requires
+a restart.
+
+What survives a reload: Coraza instances whose directives and rule files are unchanged, per-tenant rate limiters whose policy is unchanged, and the JWKS cache. What is emptied: the CrowdSec decision cache, the Basic Auth cache, and the LLM score cache. Requests from previous revisions can finish verification but cannot read or refill the new Basic Auth or LLM caches.
 
 ### Operational endpoints
 
@@ -588,12 +616,30 @@ The public listener answers `/livez` and `/healthz` itself only when the request
 | `synit_waf_upstream_requests_total` | `tenant`, `upstream`, `result` | Proxied requests by upstream; `result` is a status class or `error` |
 | `synit_waf_upstream_healthy` | `tenant`, `upstream` | `1` healthy, `0` unhealthy |
 | `synit_waf_config_reload_total` | `result` | Reload attempts (`success`, `failure`) |
+| `synit_waf_config_watcher_healthy` | none | 1 while filesystem watches are installed |
+| `synit_waf_config_synced` | none | 1 after successful reconciliation, 0 during recovery, pending edits or a rejected edit |
+| `synit_waf_config_last_success_timestamp_seconds` | none | Unix time of last successful configuration load |
+| `synit_waf_certificate_registrations_pending` | none | Added domains waiting for a managed certificate, including retries |
+| `synit_waf_certificate_registration_failures_total` | none | Failed background attempts to load or obtain a certificate |
+| `synit_waf_dependency_enabled` | `component` | 1 enabled, 0 disabled |
+| `synit_waf_dependency_last_success` | `component`, `tenant` | Latest interaction, 1 success, 0 failure, -1 awaiting first observation |
+| `synit_waf_dependency_last_success_timestamp_seconds` | `component`, `tenant` | Unix time of last success, 0 before first success |
 | `synit_waf_log_forward_dropped_total` | none | Forwarded log entries that were dropped |
 | `synit_waf_build_info` | `version`, `goversion` | Always `1` |
 
+Dependency components are `crowdsec`, `coordinator`, `log_forwarding`,
+`certificate_registration` and `llm_guard`. Guard observations use configured
+tenant keys. Other components use `global`. Values are passive and can be
+stale during idle periods. A guard input rejection still indicates that
+the service responded. Disabled components lose their observation series.
+Optional failures leave readiness unchanged. For example, query
+`synit_waf_dependency_last_success{component="llm_guard"} == 0` for tenants
+whose latest guard interaction failed. Alert separately on
+`synit_waf_config_synced == 0` persisting beyond a normal reload.
+
 `tenant` is the configured tenant key, `unmatched` for unknown hosts, or `global` for process-wide controls. `rule_id` has one series per rule that matched at least once; with a large rule set such as CRS this can reach several hundred series per tenant.
 
-`source` values of `synit_waf_blocked_requests_total`: `ip_blocklist` and `global_rate_limit` (tenant `global`), `unknown_host` (tenant `unmatched`), `geoip`, `rate_limit`, `basic_auth`, `crowdsec` (banned IP), `crowdsec_unavailable` and `crowdsec_error` (fail-closed dependency failures), `waf` (Coraza interruption), `request_body_oversize` and `request_content_encoding` (body rejected before Coraza inspection), `graphql_oversize` and `llm_protection_oversize` (body above the inspection limit), `llm_protection` (classifier deny), and `llm_protection_uninspectable` (sidecar rejected the input with `action: deny`). JWT failures and GraphQL policy violations return `401`/`403` but are not counted here; use `synit_waf_http_requests_total{status_class="4xx"}`.
+`source` values of `synit_waf_blocked_requests_total`: `ip_blocklist` and `global_rate_limit` (tenant `global`), `unknown_host` (tenant `unmatched`), `geoip`, `rate_limit`, `basic_auth`, `crowdsec` (banned IP), `crowdsec_unavailable` and `crowdsec_error` (fail-closed dependency failures), `waf` (Coraza interruption), `request_body_oversize` and `request_content_encoding` (body rejected before Coraza inspection), `graphql_oversize` and `llm_protection_oversize` (body above the inspection limit), `llm_protection` (classifier deny), and `llm_protection_uninspectable` (sidecar rejected the input with `action: deny`). `jwt` counts authentication failures (401). `graphql` counts rejected queries (403), once per request including batches. Oversized bodies retain their separate source.
 
 ## Optional dependencies
 
@@ -610,6 +656,7 @@ The public listener answers `/livez` and `/healthz` itself only when the request
 Every file below passes `synit-waf -validate-config` unchanged (`make validate-examples`).
 
 - `assets/config.sample.yml`: every section with defaults or typical values.
+- `assets/examples/local-config.yml` uses the loopback upstream from [onboarding](onboarding.md#run-from-source).
 - `assets/examples/basic-config.yml`: one tenant, audit-first WAF rollout, no external security service.
 - `assets/examples/intermediate-config.yml`: multiple tenants, CrowdSec, and an HTTP health check.
 - `assets/examples/advanced-config.yml`: trusted proxies, header transforms, JWT, GraphQL, response masking, GeoIP, and a wildcard tenant.

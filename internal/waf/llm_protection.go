@@ -172,7 +172,7 @@ func (h *ProxyHandler) applyLLMProtection(w http.ResponseWriter, r *http.Request
 	// max_text_bytes bounds one text sent to the sidecar.
 	limit := int64(policy.MaxBodyBytes)
 	if limit <= 0 {
-		limit = h.requestBodyLimit.Load()
+		limit = h.bodyLimit(r)
 	}
 	if limit <= 0 {
 		limit = defaultRequestBodyCap
@@ -266,7 +266,10 @@ func (h *ProxyHandler) applyLLMProtection(w http.ResponseWriter, r *http.Request
 
 	for _, text := range chunks {
 		hashKey := llmCacheKey(policy.SidecarURL, tenantMetric, r.URL.Path, text)
-		if score, ok := h.llmCache.Get(hashKey); ok {
+		var score float64
+		var ok bool
+		h.withCurrentCache(r, func() { score, ok = h.llmCache.Get(hashKey) })
+		if ok {
 			if score > highestScore {
 				highestScore = score
 			}
@@ -302,7 +305,7 @@ func (h *ProxyHandler) applyLLMProtection(w http.ResponseWriter, r *http.Request
 		for i, text := range textsToQuery {
 			score := scores[i]
 			hashKey := llmCacheKey(policy.SidecarURL, tenantMetric, r.URL.Path, text)
-			h.llmCache.Add(hashKey, score)
+			h.withCurrentCache(r, func() { h.llmCache.Add(hashKey, score) })
 			if score > highestScore {
 				highestScore = score
 			}
@@ -373,7 +376,12 @@ func (h *ProxyHandler) querySidecarBatched(ctx context.Context, tenant, path str
 	return scores, nil
 }
 
-func (h *ProxyHandler) querySidecar(ctx context.Context, tenant, path string, policy LLMProtectionConfig, texts []string) ([]float64, error) {
+func (h *ProxyHandler) querySidecar(ctx context.Context, tenant, path string, policy LLMProtectionConfig, texts []string) (scores []float64, err error) {
+	if info, _ := ctx.Value(requestInfoKey).(*requestInfo); info != nil && info.entry.state != nil {
+		defer func() {
+			info.entry.state.guardObservation.record(err == nil || errors.Is(err, errSidecarRejectedInput))
+		}()
+	}
 	maxLatency := policy.Timeout
 	if deadline, ok := ctx.Deadline(); ok {
 		maxLatency = min(maxLatency, time.Until(deadline))

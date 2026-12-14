@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -35,6 +36,7 @@ func run() error {
 		listenAddr = envAddr
 	}
 	configPath := flag.String("config", defaultConfigPath, "Path to configuration file")
+	validateRuntime := flag.Bool("validate-runtime", false, "Validate config and local runtime assets without starting services")
 	validateOnly := flag.Bool("validate-config", false, "Validate config and exit")
 	showVersion := flag.Bool("version", false, "Show version and exit")
 	flag.Parse()
@@ -50,6 +52,18 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("could not load configuration: %w", err)
 	}
+	if !*validateOnly || *validateRuntime {
+		if err := validateListeners(cfg, listenAddr); err != nil {
+			return err
+		}
+	}
+	if *validateRuntime {
+		if err := waf.ValidateRuntime(cfg); err != nil {
+			return fmt.Errorf("validate runtime: %w", err)
+		}
+		fmt.Println("Local runtime validation passed")
+		return nil
+	}
 	if *validateOnly {
 		fmt.Println("Configuration is valid")
 		return nil
@@ -62,10 +76,6 @@ func run() error {
 			fmt.Fprintf(os.Stderr, "close logging: %v\n", err)
 		}
 	}()
-
-	if !cfg.GlobalSettings.ACME.Enabled && listenAddr == cfg.GlobalSettings.AdminAddress {
-		return fmt.Errorf("public and admin listeners must use different addresses: %s", listenAddr)
-	}
 
 	registry := waf.NewWAFRegistry()
 	proxyHandler := waf.NewProxyHandler(registry)
@@ -80,7 +90,6 @@ func run() error {
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()
-	go waf.WatchConfig(runCtx, registry, *configPath, proxyHandler)
 
 	readTimeout := cfg.GlobalSettings.ReadTimeout
 	if readTimeout == 0 {
@@ -129,9 +138,7 @@ func run() error {
 			return fmt.Errorf("manage TLS certificates: %w", err)
 		}
 		// Tenants added by a later reload get certificates in the background.
-		registry.SetDomainManager(func(_ context.Context, added []string) error {
-			return magic.ManageAsync(runCtx, added)
-		})
+		registry.SetDomainManager(runCtx, magic.ManageSync)
 
 		dataServer := newServer(fmt.Sprintf(":%d", certmagic.HTTPSPort), publicHandler)
 		dataServer.TLSConfig = magic.TLSConfig()
@@ -169,6 +176,10 @@ func run() error {
 	waf.ErrorLog.Infof("Admin listener on %s", adminServer.Addr)
 	serve("admin", adminServer, adminListener, false)
 
+	// Install the watcher after ACME initialization, and join it before
+	// closing the proxy so a late reload cannot recreate resources.
+	watchDone := make(chan struct{})
+	go func() { defer close(watchDone); waf.WatchConfig(runCtx, registry, *configPath, proxyHandler) }()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
@@ -196,6 +207,7 @@ func run() error {
 			runtimeErr = err
 		}
 	}
+	<-watchDone
 	return runtimeErr
 }
 
@@ -239,4 +251,45 @@ func acmeHTTPHandler(magic *certmagic.Config, isTenant func(host string) bool) h
 		}
 	}
 	return redirect
+}
+
+// Check local syntax and deterministic conflicts without resolving hostnames or binding sockets.
+func validateListeners(cfg waf.AppConfig, public string) error {
+	admin := cfg.GlobalSettings.AdminAddress
+	listeners := []string{public}
+	if cfg.GlobalSettings.ACME.Enabled {
+		listeners = []string{fmt.Sprintf(":%d", certmagic.HTTPPort), fmt.Sprintf(":%d", certmagic.HTTPSPort)}
+	}
+	parse := func(address string) (string, int, error) {
+		host, service, err := net.SplitHostPort(address)
+		if err != nil {
+			return "", 0, err
+		}
+		port, err := net.LookupPort("tcp", service)
+		if err != nil {
+			return "", 0, err
+		}
+		ip, parseErr := netip.ParseAddr(host)
+		if strings.HasPrefix(address, "[") && !ip.Is6() {
+			return "", 0, fmt.Errorf("invalid bracketed IPv6 address %q", host)
+		}
+		if parseErr == nil {
+			host = ip.Unmap().String()
+		}
+		return host, port, nil
+	}
+	host, port, err := parse(admin)
+	if err != nil {
+		return fmt.Errorf("admin listener: %w", err)
+	}
+	for _, addr := range listeners {
+		ph, pp, err := parse(addr)
+		if err != nil {
+			return fmt.Errorf("public listener: %w", err)
+		}
+		if addr == admin || (port != 0 && port == pp && (strings.EqualFold(host, ph) || host == "" || ph == "" || net.ParseIP(host).IsUnspecified() || net.ParseIP(ph).IsUnspecified())) {
+			return fmt.Errorf("public and admin listeners must use different addresses: %s", admin)
+		}
+	}
+	return nil
 }

@@ -32,6 +32,9 @@ func devBypassGranted(r *http.Request, secret string) bool {
 // ServeHTTP is the main entry point for incoming requests.
 func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	// Pin policy and limits together. No network operation or body read
+	// may hold the publication lock.
+	h.runtimeMu.RLock()
 	trustedProxies := h.trustedProxies()
 	trustForwarded := h.trustForwardedFor.Load()
 	clientIP := clientIPFromRequest(r, trustForwarded, trustedProxies)
@@ -39,7 +42,39 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Resolve the tenant once; every later stage reads it from the request.
 	entry, matchedDomain, matched := h.registry.Get(r.Host)
-	info := &requestInfo{clientIP: clientIP, tenant: matchedDomain, entry: entry, matched: matched}
+	info := &requestInfo{cacheRevision: h.cacheRevision, clientIP: clientIP, tenant: matchedDomain, entry: entry, matched: matched,
+		requestLimit: h.requestBodyLimit.Load(), responseLimit: h.responseMaskingLimit.Load()}
+	blockList, allowList := h.blockIPs.Load(), h.allowIPs.Load()
+	blocked := blockList != nil && prefixesContain(*blockList, ipAddr)
+	allowlisted := allowList != nil && prefixesContain(*allowList, ipAddr)
+	geoIPEnabled := matched && entry.Tenant.Security.GeoIPEnabled != nil && *entry.Tenant.Security.GeoIPEnabled
+	// Keep the database alive until the country decision below.
+	if !blocked && !allowlisted && geoIPEnabled {
+		h.geoMu.RLock()
+	}
+	failMode := h.getDependencyFailMode()
+	limiter := h.globalLimiter.Load()
+	bouncer := h.bouncer.Load()
+	cache, ttl := h.crowdsecCache, time.Duration(h.crowdsecCacheTTL.Load())
+	coord := h.coordinator.Load()
+	if coord != nil {
+		coord.users.Add(1)
+	}
+	if entry.state != nil {
+		entry.state.refs.Add(1)
+	}
+	h.runtimeMu.RUnlock()
+	if entry.state != nil {
+		defer h.releaseTenant(entry.state)
+	}
+	if coord != nil {
+		defer func() {
+			if coord != nil {
+				coord.users.Done()
+			}
+		}()
+	}
+
 	if trustForwarded {
 		if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && prefixesContain(trustedProxies, peer.Addr().Unmap()) {
 			info.trustedPeer = true
@@ -95,7 +130,7 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// 1. Global IP block list
-	if blockList := h.blockIPs.Load(); blockList != nil && prefixesContain(*blockList, ipAddr) {
+	if blocked {
 		blockedTotal.WithLabelValues("ip_blocklist", "global").Inc()
 		lw.Header().Set("Content-Type", "application/json")
 		lw.WriteHeader(http.StatusForbidden)
@@ -103,13 +138,7 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	allowlisted := false
-	if allowList := h.allowIPs.Load(); allowList != nil {
-		allowlisted = prefixesContain(*allowList, ipAddr)
-	}
-
 	// 2. Country policy using the configured MaxMind database.
-	geoIPEnabled := matched && entry.Tenant.Security.GeoIPEnabled != nil && *entry.Tenant.Security.GeoIPEnabled
 	if !allowlisted && geoIPEnabled {
 		country, found, err := h.lookupCountry(ipAddr)
 		switch {
@@ -117,7 +146,7 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !errors.Is(err, errGeoIPUnavailable) {
 				ErrorLog.WithField("client_ip", clientIP).Errorf("GeoIP lookup failed: %v", err)
 			}
-			if h.getDependencyFailMode() == dependencyFailClosed {
+			if failMode == dependencyFailClosed {
 				http.Error(lw, "Security dependency unavailable", http.StatusServiceUnavailable)
 				return
 			}
@@ -130,7 +159,7 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 3. Global rate limiting
 	if !allowlisted {
-		if limiter := h.globalLimiter.Load(); limiter != nil {
+		if limiter != nil {
 			if !limiter.Allow() {
 				blockedTotal.WithLabelValues("global_rate_limit", "global").Inc()
 				http.Error(lw, "Too Many Requests", http.StatusTooManyRequests)
@@ -153,16 +182,21 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 5. Per-tenant request rate limiting.
 	if !allowlisted {
-		if !h.allowRateLimitedRequest(matchedDomain, clientIP, tenant.Security.RateLimit) {
+		if !h.allowRateLimitedRequest(coord, matchedDomain, clientIP, tenant.Security.RateLimit) {
 			blockedTotal.WithLabelValues("rate_limit", matchedDomain).Inc()
 			http.Error(lw, "Too Many Requests", http.StatusTooManyRequests)
 			return
 		}
 	}
 
+	if coord != nil {
+		coord.users.Done()
+		coord = nil
+	}
 	// 6. Per-Tenant Edge JWT Validation
 	if tenant.Security.JWTValidation.Enabled {
 		if !h.validateJWT(lw, r, tenant.Security.JWTValidation) {
+			blockedTotal.WithLabelValues("jwt", matchedDomain).Inc()
 			return
 		}
 	}
@@ -182,19 +216,19 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 8. Per-Tenant CrowdSec IP Check
 	if tenant.Security.CrowdSecEnabled != nil && *tenant.Security.CrowdSecEnabled {
-		bouncer := h.bouncer.Load()
+
 		if bouncer == nil {
-			if h.getDependencyFailMode() == dependencyFailClosed {
+			if failMode == dependencyFailClosed {
 				blockedTotal.WithLabelValues("crowdsec_unavailable", matchedDomain).Inc()
 				http.Error(lw, "Security dependency unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			ErrorLog.WithField("tenant", matchedDomain).Warn("CrowdSec enabled but bouncer is not initialized; allowing request in fail-open mode")
 		} else {
-			banned, err := h.crowdSecBanned(r.Context(), bouncer, clientIP)
+			banned, err := h.crowdSecBanned(r.Context(), bouncer, cache, ttl, clientIP)
 			if err != nil {
 				ErrorLog.WithField("client_ip", clientIP).Errorf("Failed to check IP with CrowdSec: %v", err)
-				if h.getDependencyFailMode() == dependencyFailClosed {
+				if failMode == dependencyFailClosed {
 					blockedTotal.WithLabelValues("crowdsec_error", matchedDomain).Inc()
 					http.Error(lw, "Security dependency unavailable", http.StatusServiceUnavailable)
 					return
@@ -231,13 +265,12 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 10. Proxy the request with load balancing
-	state, ok := h.tenantStates.Load(matchedDomain)
-	if !ok {
+	if entry.state == nil {
 		ErrorLog.WithFields(logrus.Fields{"client_ip": clientIP, "host": boundedLogValue(r.Host), "matched_domain": matchedDomain}).Error("No backend configured for host")
 		http.Error(lw, "Service Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	tenantState := state.(*TenantState)
+	tenantState := entry.state
 
 	upstream := tenantState.selectUpstream()
 	if upstream == nil {
@@ -255,9 +288,8 @@ func (h *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 var errGeoIPUnavailable = fmt.Errorf("GeoIP database is not loaded")
 
-// lookupCountry holds the GeoIP read lock only for the in-memory lookup.
+// lookupCountry releases the GeoIP lock acquired with the request snapshot.
 func (h *ProxyHandler) lookupCountry(addr netip.Addr) (string, bool, error) {
-	h.geoMu.RLock()
 	defer h.geoMu.RUnlock()
 	if h.geoIP == nil {
 		return "", false, errGeoIPUnavailable

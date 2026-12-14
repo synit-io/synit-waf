@@ -25,7 +25,7 @@ func TestReadinessReportReadyWithHealthyTenant(t *testing.T) {
 	}
 	up := &UpstreamServer{Tenant: "api.example.com", URL: u}
 	up.isHealthy.Store(true)
-	h.tenantStates.Store("api.example.com", &TenantState{upstreams: []*UpstreamServer{up}})
+	registry.mapping["api.example.com"] = Entry{state: &TenantState{upstreams: []*UpstreamServer{up}}}
 
 	report := h.ReadinessReport()
 	if !report.Ready {

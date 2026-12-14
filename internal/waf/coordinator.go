@@ -27,8 +27,6 @@ const (
 
 type coordinatorLimiter struct {
 	limiter  *rate.Limiter
-	limit    float64
-	burst    int
 	lastSeen time.Time
 }
 
@@ -53,6 +51,9 @@ func (c *idleDeadlineConn) Write(p []byte) (int, error) {
 
 // Coordinator handles cluster-wide rate-limit state synchronization using authenticated net/rpc.
 type Coordinator struct {
+	observation *dependencyObservation
+	// Acquired under runtimeMu before a request releases its snapshot lock.
+	users           sync.WaitGroup
 	mu              sync.Mutex
 	limiters        map[string]*coordinatorLimiter
 	role            string
@@ -291,9 +292,10 @@ func (c *Coordinator) CheckLimit(args *CheckLimitArgs, reply *CheckLimitReply) e
 		c.nextCleanup = now.Add(cleanupInterval)
 	}
 
-	entry, ok := c.limiters[args.Key]
-	if !ok || entry.limit != args.Limit || entry.burst != args.Burst {
-		if !ok && len(c.limiters) >= c.maxEntries {
+	key := limiterKey(args.Key, args.Limit, args.Burst)
+	entry, ok := c.limiters[key]
+	if !ok {
+		if len(c.limiters) >= c.maxEntries {
 			oldestKey := ""
 			var oldest time.Time
 			for key, candidate := range c.limiters {
@@ -305,18 +307,21 @@ func (c *Coordinator) CheckLimit(args *CheckLimitArgs, reply *CheckLimitReply) e
 			delete(c.limiters, oldestKey)
 		}
 		entry = &coordinatorLimiter{
-			limiter:  rate.NewLimiter(rate.Limit(args.Limit), args.Burst),
-			limit:    args.Limit,
-			burst:    args.Burst,
+			limiter: rate.NewLimiter(rate.Limit(args.Limit), args.Burst),
+
 			lastSeen: now,
 		}
-		c.limiters[args.Key] = entry
+		c.limiters[key] = entry
 	} else {
 		entry.lastSeen = now
 	}
 
 	reply.Allowed = entry.limiter.Allow()
 	return nil
+}
+
+func limiterKey(client string, limit float64, burst int) string {
+	return fmt.Sprintf("%g:%d:%s", limit, burst, client)
 }
 
 // Allow checks if a request is allowed according to cluster-wide state.

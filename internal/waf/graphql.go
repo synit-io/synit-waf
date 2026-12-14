@@ -263,6 +263,12 @@ func (h *ProxyHandler) applyGraphQLProtection(w http.ResponseWriter, r *http.Req
 		return false
 	}
 
+	reject := func(message string) {
+		if info := requestInfoFrom(r); info != nil && info.matched {
+			blockedTotal.WithLabelValues("graphql", info.tenant).Inc()
+		}
+		sendGraphQLError(w, message)
+	}
 	if r.Method == http.MethodGet {
 		query := r.URL.Query().Get("query")
 		if query == "" {
@@ -270,7 +276,7 @@ func (h *ProxyHandler) applyGraphQLProtection(w http.ResponseWriter, r *http.Req
 			return true
 		}
 		if err := checkGraphQLRequest(query, policy); err != nil {
-			sendGraphQLError(w, err.Error())
+			reject(err.Error())
 			return true
 		}
 		return false
@@ -288,7 +294,7 @@ func (h *ProxyHandler) applyGraphQLProtection(w http.ResponseWriter, r *http.Req
 		return true
 	}
 
-	limit := h.requestBodyLimit.Load()
+	limit := h.bodyLimit(r)
 	if limit <= 0 {
 		limit = defaultRequestBodyCap
 	}
@@ -309,7 +315,7 @@ func (h *ProxyHandler) applyGraphQLProtection(w http.ResponseWriter, r *http.Req
 	}
 	if mediaType == "application/graphql" {
 		if err := checkGraphQLRequest(string(bodyBytes), policy); err != nil {
-			sendGraphQLError(w, err.Error())
+			reject(err.Error())
 			return true
 		}
 		return false
@@ -337,7 +343,7 @@ func (h *ProxyHandler) applyGraphQLProtection(w http.ResponseWriter, r *http.Req
 		queries = append(queries, q)
 	case []any:
 		if policy.MaxBatchedQueries > 0 && len(v) > policy.MaxBatchedQueries {
-			sendGraphQLError(w, fmt.Sprintf("GraphQL batch size exceeds maximum allowed limit of %d", policy.MaxBatchedQueries))
+			reject(fmt.Sprintf("GraphQL batch size exceeds maximum allowed limit of %d", policy.MaxBatchedQueries))
 			return true
 		}
 		for _, item := range v {
@@ -362,7 +368,7 @@ func (h *ProxyHandler) applyGraphQLProtection(w http.ResponseWriter, r *http.Req
 
 	for _, query := range queries {
 		if err := checkGraphQLRequest(query, policy); err != nil {
-			sendGraphQLError(w, err.Error())
+			reject(err.Error())
 			return true
 		}
 	}

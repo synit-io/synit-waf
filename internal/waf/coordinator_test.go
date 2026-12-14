@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func TestCoordinatorReplacesChangedPolicy(t *testing.T) {
+func TestCoordinatorSeparatesChangedPolicy(t *testing.T) {
 	c := NewCoordinator("leader", "127.0.0.1:0", "secret")
 	first := &CheckLimitReply{}
 	if err := c.CheckLimit(&CheckLimitArgs{Key: "tenant:client", Limit: 1, Burst: 1, Secret: "secret"}, first); err != nil {
@@ -30,7 +30,7 @@ func TestCoordinatorReplacesChangedPolicy(t *testing.T) {
 		t.Fatalf("changed-policy check: %v", err)
 	}
 	if !changed.Allowed {
-		t.Fatal("expected changed policy to replace stale limiter")
+		t.Fatal("expected independent capacity for changed policy")
 	}
 }
 
@@ -278,4 +278,31 @@ func writeCoordinatorMTLSCertificates(t *testing.T) (string, string, string, str
 		t.Fatalf("write client key: %v", err)
 	}
 	return caFile, certFile, keyFile, clientCertFile, clientKeyFile
+}
+
+func TestOverlappingLimiterPolicies(t *testing.T) {
+	for name, coord := range map[string]*Coordinator{"local": nil, "leader": NewCoordinator("leader", "127.0.0.1:0", "fixture")} {
+		t.Run(name, func(t *testing.T) {
+			h := NewProxyHandler(NewWAFRegistry())
+			defer func() { _ = h.Close() }()
+			allow := func(rpm, burst int) bool {
+				return h.allowRateLimitedRequest(coord, "a.example.com", "192.0.2.1", RateLimitPolicy{RequestsPerMinute: rpm, Burst: burst})
+			}
+			if !allow(1, 1) || !allow(2, 1) || !allow(2, 2) {
+				t.Fatal("new policies must start with independent capacity")
+			}
+			if !allow(2, 2) {
+				t.Fatal("second burst token missing")
+			}
+			results := make(chan bool, 3)
+			go func() { results <- allow(1, 1) }()
+			go func() { results <- allow(2, 1) }()
+			go func() { results <- allow(2, 2) }()
+			for range 3 {
+				if <-results {
+					t.Error("late checks reset another policy's bucket")
+				}
+			}
+		})
+	}
 }

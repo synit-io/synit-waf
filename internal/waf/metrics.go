@@ -7,6 +7,38 @@ import (
 )
 
 var (
+	dependencyEnabled = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "synit_waf_dependency_enabled",
+		Help: "Whether the active configuration uses this dependency.",
+	}, []string{"component"})
+	dependencyHealthy = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "synit_waf_dependency_last_success",
+		Help: "Whether the most recently completed interaction with this component succeeded.",
+	}, []string{"component", "tenant"})
+	dependencyLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "synit_waf_dependency_last_success_timestamp_seconds",
+		Help: "Unix time of the most recent successful interaction with this component.",
+	}, []string{"component", "tenant"})
+
+	configSynced   = prometheus.NewGauge(prometheus.GaugeOpts{Name: "synit_waf_config_synced", Help: "Whether the latest observed configuration was applied successfully."})
+	watcherHealthy = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "synit_waf_config_watcher_healthy",
+		Help: "Whether configuration watches are installed.",
+	})
+	reloadTimestamp = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "synit_waf_config_last_success_timestamp_seconds",
+		Help: "Unix time of the last successful configuration load.",
+	})
+
+	certificateRegistrationsPending = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "synit_waf_certificate_registrations_pending",
+		Help: "Added domains awaiting a managed certificate, including retries.",
+	})
+	certificateRegistrationFailures = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "synit_waf_certificate_registration_failures_total",
+		Help: "Failed attempts to load or obtain certificates for added domains.",
+	})
+
 	requestTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "synit_waf_http_requests_total",
@@ -89,6 +121,7 @@ var (
 )
 
 func init() {
+	prometheus.MustRegister(dependencyEnabled, configSynced, dependencyHealthy, dependencyLastSuccess, watcherHealthy, reloadTimestamp, certificateRegistrationsPending, certificateRegistrationFailures)
 	prometheus.MustRegister(requestTotal)
 	prometheus.MustRegister(blockedTotal)
 	prometheus.MustRegister(upstreamHealthy)
@@ -100,4 +133,84 @@ func init() {
 	prometheus.MustRegister(ruleMatchesTotal)
 	prometheus.MustRegister(buildInfo)
 	buildInfo.WithLabelValues(Version, runtime.Version()).Set(1)
+}
+
+// Observations are attached to a published configuration. A deleted
+// Prometheus child can still be updated by its old owner without reviving it.
+type dependencyObservation struct {
+	status      prometheus.Gauge
+	lastSuccess prometheus.Gauge
+}
+
+func newObservation(component, tenant string) *dependencyObservation {
+	return &dependencyObservation{
+		status:      dependencyHealthy.WithLabelValues(component, tenant),
+		lastSuccess: dependencyLastSuccess.WithLabelValues(component, tenant),
+	}
+}
+
+func (o *dependencyObservation) record(success bool) {
+	if o == nil {
+		return
+	}
+	if !success {
+		o.status.Set(0)
+		return
+	}
+	o.status.Set(1)
+	o.lastSuccess.SetToCurrentTime()
+}
+
+func resetDependency(component string, enabled bool) {
+	labels := prometheus.Labels{"component": component}
+	dependencyHealthy.DeletePartialMatch(labels)
+	dependencyLastSuccess.DeletePartialMatch(labels)
+	dependencyEnabled.WithLabelValues(component).Set(0)
+	if enabled {
+		dependencyEnabled.WithLabelValues(component).Set(1)
+	}
+}
+
+func globalObservation(component string, enabled bool) *dependencyObservation {
+	resetDependency(component, enabled)
+	if !enabled {
+		return nil
+	}
+	observation := newObservation(component, "global")
+	observation.status.Set(-1)
+	return observation
+}
+
+// Keep observations for unchanged guard endpoints. Labels come only from
+// configured tenant keys, never a request host, URL or bearer credential.
+func publishGuardObservations(previous, current map[string]Entry) {
+	for tenant, old := range previous {
+		if old.state == nil || old.state.guardObservation == nil {
+			continue
+		}
+		next, ok := current[tenant]
+		before, after := old.Tenant.Security.LLMProtection, next.Tenant.Security.LLMProtection
+		if ok && after.Enabled && after.Mode != "rules" && after.SidecarURL == before.SidecarURL && after.SidecarToken == before.SidecarToken {
+			next.state.guardObservation = old.state.guardObservation
+			continue
+		}
+		dependencyHealthy.DeleteLabelValues("llm_guard", tenant)
+		dependencyLastSuccess.DeleteLabelValues("llm_guard", tenant)
+	}
+	enabled := false
+	for tenant, entry := range current {
+		policy := entry.Tenant.Security.LLMProtection
+		if !policy.Enabled || policy.Mode == "rules" {
+			continue
+		}
+		enabled = true
+		if entry.state.guardObservation == nil {
+			entry.state.guardObservation = newObservation("llm_guard", tenant)
+			entry.state.guardObservation.status.Set(-1)
+		}
+	}
+	dependencyEnabled.WithLabelValues("llm_guard").Set(0)
+	if enabled {
+		dependencyEnabled.WithLabelValues("llm_guard").Set(1)
+	}
 }

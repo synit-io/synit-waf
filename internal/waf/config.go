@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -261,6 +262,7 @@ type AppConfig struct {
 
 // Entry holds the WAF instance and its corresponding tenant configuration.
 type Entry struct {
+	state     *TenantState
 	WAF       coraza.WAF
 	Tenant    Tenant
 	BlockPage []byte
@@ -271,7 +273,7 @@ type wildcardDomain struct {
 	suffix string
 }
 
-// DomainManager starts certificate management for newly added tenant domains.
+// DomainManager returns after certificates have been loaded or obtained.
 type DomainManager func(ctx context.Context, domains []string) error
 
 // SafeWAFRegistry holds the mapping from FQDNs to their WAF instances and configurations.
@@ -281,10 +283,15 @@ type SafeWAFRegistry struct {
 	mapping  map[string]Entry
 	// wildcards indexes the "*." tenants of mapping, longest suffix first.
 	// It is nil until Reload publishes a mapping; Get then scans mapping.
-	wildcards     []wildcardDomain
-	wafCache      map[[sha256.Size]byte]coraza.WAF
-	domainManager DomainManager
-	acmeEnabled   *bool
+	wildcards       []wildcardDomain
+	wafCache        map[[sha256.Size]byte]coraza.WAF
+	domainManager   DomainManager
+	certObservation *dependencyObservation
+	acmeEnabled     *bool
+	certCtx         context.Context
+	pendingDomains  map[string]*certificateJob
+	certWorkers     sync.WaitGroup
+	certSlots       chan struct{}
 }
 
 // NewWAFRegistry creates a new WAF registry.
@@ -292,14 +299,6 @@ func NewWAFRegistry() *SafeWAFRegistry {
 	return &SafeWAFRegistry{
 		mapping: make(map[string]Entry),
 	}
-}
-
-// SetDomainManager registers the callback used to obtain certificates for
-// tenant domains that a reload adds while ACME is enabled.
-func (r *SafeWAFRegistry) SetDomainManager(manager DomainManager) {
-	r.reloadMu.Lock()
-	defer r.reloadMu.Unlock()
-	r.domainManager = manager
 }
 
 // HasTenant reports whether host is served by a configured tenant.
@@ -786,6 +785,9 @@ func tenantDirectives(cfg AppConfig, tenant Tenant) string {
 
 // Reload parses the config file, re-initializes WAF instances, and the CrowdSec bouncer.
 func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
+	return r.reload(context.Background(), configPath, h)
+}
+func (r *SafeWAFRegistry) reload(ctx context.Context, configPath string, h *ProxyHandler) error {
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
 
@@ -793,6 +795,7 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 	defer func() {
 		if success {
 			configReloadTotal.WithLabelValues("success").Inc()
+			reloadTimestamp.SetToCurrentTime()
 		} else {
 			configReloadTotal.WithLabelValues("failure").Inc()
 		}
@@ -802,6 +805,19 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 	if err != nil {
 		return err
 	}
+	err = r.prepare(ctx, cfg, h, false)
+	success = err == nil
+	return err
+}
+
+// ValidateRuntime prepares local assets without starting listeners or probing services.
+func ValidateRuntime(cfg AppConfig) error {
+	registry := NewWAFRegistry()
+	return registry.prepare(context.Background(), cfg, &ProxyHandler{registry: registry}, true)
+}
+
+func (r *SafeWAFRegistry) prepare(ctx context.Context, cfg AppConfig, h *ProxyHandler, offline bool) error {
+	var err error
 	if r.acmeEnabled != nil && *r.acmeEnabled != cfg.GlobalSettings.ACME.Enabled {
 		return fmt.Errorf("changing global_settings.acme.enabled requires a restart")
 	}
@@ -824,7 +840,11 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 	var nextGlobalLimiter *rate.Limiter
 	if cfg.GlobalSettings.GlobalRateLimit.RequestsPerMinute > 0 {
 		perSecond := rate.Limit(float64(cfg.GlobalSettings.GlobalRateLimit.RequestsPerMinute) / 60.0)
-		nextGlobalLimiter = rate.NewLimiter(perSecond, cfg.GlobalSettings.GlobalRateLimit.Burst)
+		burst := cfg.GlobalSettings.GlobalRateLimit.Burst
+		nextGlobalLimiter = h.globalLimiter.Load()
+		if nextGlobalLimiter == nil || nextGlobalLimiter.Limit() != perSecond || nextGlobalLimiter.Burst() != burst {
+			nextGlobalLimiter = rate.NewLimiter(perSecond, burst)
+		}
 	}
 	nextAllowIPs := parseIPSets(cfg.GlobalSettings.IPSets.AllowList)
 	nextBlockIPs := parseIPSets(cfg.GlobalSettings.IPSets.BlockList)
@@ -907,6 +927,7 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 		newTenantStates[normalizedFQDN] = state
 
 		newMapping[normalizedFQDN] = Entry{
+			state:     state,
 			WAF:       waf,
 			Tenant:    tenant,
 			BlockPage: blockPage,
@@ -915,7 +936,7 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 
 	var nextBouncer *csbouncer.LiveBouncer
 	nextCrowdSecHealthy := false
-	if crowdSecRequired {
+	if crowdSecRequired && !offline {
 		nextBouncer = &csbouncer.LiveBouncer{
 			APIKey: cfg.CrowdSec.APIKey,
 			APIUrl: cfg.CrowdSec.APIUrl,
@@ -924,10 +945,11 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 			return fmt.Errorf("CrowdSec bouncer init failed: %w", err)
 		}
 		nextBouncer.APIClient.GetClient().Timeout = securityDependencyTimeout
-		probeCtx, cancel := context.WithTimeout(context.Background(), securityDependencyTimeout)
+		probeCtx, cancel := context.WithTimeout(ctx, securityDependencyTimeout)
 		_, probeErr := nextBouncer.Get(probeCtx, "127.0.0.1")
 		cancel()
 		nextCrowdSecHealthy = probeErr == nil
+
 		if probeErr != nil && normalizeDependencyFailMode(cfg.GlobalSettings.DependencyFailMode) == dependencyFailClosed {
 			return fmt.Errorf("CrowdSec readiness check failed in fail-closed mode: %w", probeErr)
 		}
@@ -945,9 +967,9 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 		}
 	}
 
-	var nextCoordinator *Coordinator
+	var nextCoordinator, candidateCoordinator *Coordinator
 	if cfg.GlobalSettings.Coordinator.Enabled {
-		candidateCoordinator := NewCoordinator(
+		candidateCoordinator = NewCoordinator(
 			cfg.GlobalSettings.Coordinator.Role,
 			cfg.GlobalSettings.Coordinator.Address,
 			cfg.GlobalSettings.Coordinator.Secret,
@@ -963,6 +985,14 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 			}
 			return fmt.Errorf("configure coordinator TLS: %w", err)
 		}
+	}
+	if offline {
+		if nextGeoIP != nil {
+			return nextGeoIP.Close()
+		}
+		return nil
+	}
+	if candidateCoordinator != nil {
 		oldCoordinator := h.coordinator.Load()
 		if oldCoordinator != nil && oldCoordinator.sameConfiguration(candidateCoordinator) {
 			nextCoordinator = oldCoordinator
@@ -985,7 +1015,16 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 
 	// Probe every upstream before the new state serves traffic, so a reload
 	// never publishes tenants whose health is still unknown.
-	h.probeTenantStates(newTenantStates)
+	h.probeTenantStates(ctx, newTenantStates)
+	if err := ctx.Err(); err != nil {
+		if nextGeoIP != nil {
+			err = errors.Join(err, nextGeoIP.Close())
+		}
+		if nextCoordinator != nil && nextCoordinator == candidateCoordinator {
+			err = errors.Join(err, nextCoordinator.Close())
+		}
+		return err
+	}
 
 	limit := cfg.GlobalSettings.RequestBodyLimit
 	if limit <= 0 {
@@ -997,6 +1036,12 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 	h.allowIPs.Store(nextAllowIPs)
 	h.blockIPs.Store(nextBlockIPs)
 	h.trustedProxyCIDRs.Store(nextTrustedProxyCIDRs)
+	if oldCoordinator != nextCoordinator || nextCoordinator == nil {
+		obs := globalObservation("coordinator", nextCoordinator != nil)
+		if nextCoordinator != nil {
+			nextCoordinator.observation = obs
+		}
+	}
 	h.coordinator.Store(nextCoordinator)
 	h.trustForwardedFor.Store(cfg.GlobalSettings.TrustForwardedFor)
 	h.requestBodyLimit.Store(limit)
@@ -1007,24 +1052,33 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 	h.responseMaskingLimit.Store(responseMaskingLimit)
 	h.setDependencyFailMode(cfg.GlobalSettings.DependencyFailMode)
 	h.crowdsecRequired.Store(crowdSecRequired && normalizeDependencyFailMode(cfg.GlobalSettings.DependencyFailMode) == dependencyFailClosed)
+	h.crowdObservation = globalObservation("crowdsec", nextBouncer != nil)
+	h.crowdObservation.record(nextCrowdSecHealthy)
 	h.crowdsecHealthy.Store(nextCrowdSecHealthy)
 	h.bouncer.Store(nextBouncer)
 	h.crowdsecCacheTTL.Store(int64(crowdSecCacheTTL))
-	h.crowdsecCache.Purge()
+	h.resetCrowdSecCache()
 	h.geoMu.Lock()
 	oldGeoIP := h.geoIP
 	h.geoIP = nextGeoIP
 	h.geoMu.Unlock()
 
 	healthCtx := h.restartHealthChecks()
-	h.replaceTenantStates(newTenantStates)
 	tenantsPublished = true
+	h.cacheRevision++
 	h.llmCache.Purge()
 	h.basicAuthCache.Purge()
 	r.Lock()
+	previous := r.mapping
+	publishGuardObservations(previous, newMapping)
+	if !cfg.GlobalSettings.ACME.Enabled {
+		resetDependency("certificate_registration", false)
+	}
 	r.mapping = newMapping
 	r.wildcards = buildWildcardIndex(newMapping)
 	r.Unlock()
+	h.retainMetrics(newTenantStates)
+	h.retireTenants(previous)
 	r.wafCache = nextWAFCache
 	acmeEnabled := cfg.GlobalSettings.ACME.Enabled
 	r.acmeEnabled = &acmeEnabled
@@ -1032,18 +1086,16 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 	if nextBouncer != nil {
 		go h.crowdSecHealthCheck(healthCtx, nextBouncer)
 	}
+	h.runtimeMu.Unlock()
 	if oldCoordinator != nil && oldCoordinator != nextCoordinator {
+		oldCoordinator.users.Wait()
 		_ = oldCoordinator.Close()
 	}
 	if oldGeoIP != nil && oldGeoIP != nextGeoIP {
 		_ = oldGeoIP.Close()
 	}
-	h.runtimeMu.Unlock()
-
-	if len(addedDomains) > 0 {
-		if err := r.domainManager(context.Background(), addedDomains); err != nil {
-			ErrorLog.Errorf("Failed to start certificate management for %v: %v", addedDomains, err)
-		}
+	if r.domainManager != nil {
+		r.syncCertificates(newMapping, addedDomains)
 	}
 
 	if nextCoordinator != nil {
@@ -1051,6 +1103,5 @@ func (r *SafeWAFRegistry) Reload(configPath string, h *ProxyHandler) error {
 	}
 
 	ErrorLog.Info("Configuration reloaded successfully")
-	success = true
 	return nil
 }

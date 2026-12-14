@@ -50,3 +50,33 @@ func TestACMEHTTPHandlerRedirectsOnlyTenantHosts(t *testing.T) {
 		t.Fatalf("expected an unknown host to get 404 without Location, got %d %q", w.Code, w.Header().Get("Location"))
 	}
 }
+
+func TestValidateListeners(t *testing.T) {
+	for _, tc := range []struct {
+		public, admin string
+		acme, valid   bool
+	}{
+		{"127.0.0.1:9090", "127.0.0.1:9090", false, false},
+		{":9090", "127.0.0.1:9090", false, false},
+		{"bad", "127.0.0.1:9090", false, false},
+		{":8080", ":65536", false, false},
+		{"[::1]:9090", "[0:0:0:0:0:0:0:1]:9090", false, false},
+		{"[::ffff:127.0.0.1]:9090", "127.0.0.1:9090", false, false},
+		{"127.0.0.2:9090", "127.0.0.1:9090", false, true},
+		{"[:::]:8080", ":9090", false, false},
+		{":8080", "[2001:db8:::1]:9090", false, false},
+		{"[example.com]:8080", ":9090", false, false},
+		{"[::1]:8080", "[0:0:0:0:0:0:0:1]:9090", false, true},
+		{"example.invalid:8080", ":9090", false, true},
+		{"bad", ":9090", true, true},
+		{"ignored", "127.0.0.1:443", true, false},
+		{":80", "127.0.0.1:9090", false, true},
+	} {
+		var cfg waf.AppConfig
+		cfg.GlobalSettings.AdminAddress = tc.admin
+		cfg.GlobalSettings.ACME.Enabled = tc.acme
+		if err := validateListeners(cfg, tc.public); (err == nil) != tc.valid {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}

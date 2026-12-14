@@ -18,6 +18,7 @@ var errInspectionBodyTooLarge = errors.New("request body exceeds inspection limi
 // requestInfo carries per-request state resolved once in ServeHTTP so later
 // stages do not repeat tenant lookups, client IP parsing, or body reads.
 type requestInfo struct {
+	cacheRevision uint64
 	clientIP      string
 	tenant        string // matched tenant domain, used for metrics and logs
 	entry         Entry
@@ -26,6 +27,9 @@ type requestInfo struct {
 	forwardedHost string
 	forwardedProt string
 	user          string
+
+	requestLimit  int64
+	responseLimit int64
 
 	bodyRead bool
 	body     []byte
@@ -133,4 +137,21 @@ func rateLimitClientKey(clientIP string) string {
 		return addr.String()
 	}
 	return prefix.String()
+}
+
+// Keep the revision check and cache operation atomic with publication.
+// Retired requests may finish verification but must bypass the current caches.
+func (h *ProxyHandler) withCurrentCache(r *http.Request, operation func()) {
+	h.runtimeMu.RLock()
+	defer h.runtimeMu.RUnlock()
+	if info := requestInfoFrom(r); info == nil || info.cacheRevision == h.cacheRevision {
+		operation()
+	}
+}
+
+func (h *ProxyHandler) bodyLimit(r *http.Request) int64 {
+	if info := requestInfoFrom(r); info != nil && info.requestLimit > 0 {
+		return info.requestLimit
+	}
+	return h.requestBodyLimit.Load()
 }

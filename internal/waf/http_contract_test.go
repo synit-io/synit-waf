@@ -118,8 +118,7 @@ func newContractProxy(t *testing.T, upstreamURL string) *ProxyHandler {
 	if err != nil {
 		t.Fatalf("build tenant state: %v", err)
 	}
-	registry.mapping["api.example.com"] = Entry{Tenant: tenant}
-	proxy.tenantStates.Store("api.example.com", state)
+	registry.mapping["api.example.com"] = Entry{Tenant: tenant, state: state}
 	t.Cleanup(func() { _ = proxy.Close() })
 	return proxy
 }
@@ -199,11 +198,11 @@ func TestUpstreamTransportHasResponseHeaderTimeout(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer upstream.Close()
 	proxy := newContractProxy(t, upstream.URL)
-	stateValue, ok := proxy.tenantStates.Load("api.example.com")
+	entry, _, ok := proxy.registry.Get("api.example.com")
 	if !ok {
 		t.Fatal("expected tenant state")
 	}
-	state := stateValue.(*TenantState)
+	state := entry.state
 	transport, ok := state.upstreams[0].Proxy.Transport.(*http.Transport)
 	if !ok {
 		t.Fatal("expected HTTP transport")

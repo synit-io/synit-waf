@@ -157,6 +157,7 @@ func (h *fileLogHook) Levels() []logrus.Level {
 
 // webhookLogHook sends log entries to a remote webhook URL.
 type webhookLogHook struct {
+	observation     *dependencyObservation
 	url             string
 	token           string
 	client          *http.Client
@@ -190,6 +191,7 @@ func newWebhookLogHook(url, token string, queueSize, workerCount int, timeout ti
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	hook := &webhookLogHook{
+		observation:     globalObservation("log_forwarding", true),
 		url:             url,
 		token:           token,
 		client:          &http.Client{Timeout: timeout},
@@ -264,6 +266,8 @@ func (h *webhookLogHook) send(body []byte, entries int) {
 		h.recordDrops(entries)
 		return
 	}
+	delivered := false
+	defer func() { h.observation.record(delivered) }()
 	req, err := http.NewRequestWithContext(h.ctx, http.MethodPost, h.url, bytes.NewReader(body))
 	if err != nil {
 		h.recordDrops(entries)
@@ -280,7 +284,8 @@ func (h *webhookLogHook) send(body []byte, entries int) {
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	_ = resp.Body.Close()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+	delivered = resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
+	if !delivered {
 		h.recordDrops(entries)
 	}
 }
@@ -544,7 +549,9 @@ func SetupLogging(cfg AppConfig) error {
 	}
 
 	// --- Configure Log Forwarder (for AI Analyst) ---
-	if cfg.Logging.LogForwarder.Enabled {
+	if !cfg.Logging.LogForwarder.Enabled {
+		resetDependency("log_forwarding", false)
+	} else {
 		forwarder := newWebhookLogHook(cfg.Logging.LogForwarder.URL, cfg.Logging.LogForwarder.Token, 1024, 2, 2*time.Second)
 		ErrorLog.AddHook(forwarder)
 		sinks.forward = forwarder

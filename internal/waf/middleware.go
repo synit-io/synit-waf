@@ -78,14 +78,10 @@ type wafTransactionMeta struct {
 
 // TenantState holds the state for a tenant, including its upstreams and a counter for round-robin load balancing.
 type TenantState struct {
-	upstreams []*UpstreamServer
-	counter   atomic.Uint64
-}
-
-type rateLimiterState struct {
-	requestsPerMinute int
-	burst             int
-	limiter           *rate.Limiter
+	guardObservation *dependencyObservation
+	upstreams        []*UpstreamServer
+	counter          atomic.Uint64
+	refs             atomic.Int64 // one publication reference plus active requests
 }
 
 // loggingResponseWriter is a wrapper to capture status code and size for access logs.
@@ -118,18 +114,20 @@ func (w *loggingResponseWriter) Unwrap() http.ResponseWriter {
 
 // ProxyHandler holds the registry, the shared reverse proxy, and the CrowdSec bouncer.
 type ProxyHandler struct {
+	metricOwners         map[upstreamLabels]int // published and draining pools, guarded by runtimeMu
+	crowdObservation     *dependencyObservation
 	runtimeMu            sync.RWMutex
+	cacheRevision        uint64
 	registry             *SafeWAFRegistry
 	bouncer              atomic.Pointer[csbouncer.LiveBouncer]
 	crowdsecHealthy      atomic.Bool
 	crowdsecCache        *lru.Cache[string, crowdsecDecision]
 	crowdsecCacheTTL     atomic.Int64 // time.Duration; zero disables the cache
-	tenantStates         sync.Map
 	requestBodyLimit     atomic.Int64
 	responseMaskingLimit atomic.Int64
 	crowdsecRequired     atomic.Bool
 	dependencyMode       atomic.Value
-	rateLimiters         *expirable.LRU[string, *rateLimiterState]
+	rateLimiters         *expirable.LRU[string, *rate.Limiter]
 	rateLimiterMu        sync.Mutex
 	llmCache             *expirable.LRU[string, float64]
 	globalLimiter        atomic.Pointer[rate.Limiter]
@@ -559,8 +557,9 @@ func (h *ProxyHandler) storeJWKSCacheEntry(endpoint string, entry *jwksCacheEntr
 // NewProxyHandler creates a new proxy handler.
 func NewProxyHandler(registry *SafeWAFRegistry) *ProxyHandler {
 	h := &ProxyHandler{
-		registry:   registry,
-		jwksClient: &http.Client{Timeout: 5 * time.Second},
+		registry:     registry,
+		metricOwners: make(map[upstreamLabels]int),
+		jwksClient:   &http.Client{Timeout: 5 * time.Second},
 		// The sidecar budget is tens of milliseconds, so requests must reuse
 		// warm connections instead of the two idle ones of DefaultTransport.
 		sidecarClient: &http.Client{Transport: &http.Transport{
@@ -578,7 +577,7 @@ func NewProxyHandler(registry *SafeWAFRegistry) *ProxyHandler {
 	h.responseMaskingLimit.Store(defaultRequestBodyCap)
 	h.dependencyMode.Store(dependencyFailOpen)
 	h.crowdsecCacheTTL.Store(int64(defaultCrowdSecCacheTTL))
-	h.crowdsecCache, _ = lru.New[string, crowdsecDecision](50000)
+	h.resetCrowdSecCache()
 	// Successful basic-auth checks are remembered briefly so bcrypt does not
 	// run on every request. Keys are HMACs under a per-process random key.
 	h.basicAuthCache = expirable.NewLRU[[sha256.Size]byte, struct{}](4096, nil, 5*time.Minute)
@@ -587,7 +586,7 @@ func NewProxyHandler(registry *SafeWAFRegistry) *ProxyHandler {
 		panic(fmt.Sprintf("read random basic-auth cache key: %v", err))
 	}
 	// Bounded LRU cache for 10,000 unique client+tenant combinations with 10m TTL
-	h.rateLimiters = expirable.NewLRU[string, *rateLimiterState](10000, nil, 10*time.Minute)
+	h.rateLimiters = expirable.NewLRU[string, *rate.Limiter](10000, nil, 10*time.Minute)
 	// Bounded LRU cache for 10,000 unique prompt verdicts with 10m TTL
 	h.llmCache = expirable.NewLRU[string, float64](10000, nil, 10*time.Minute)
 	return h
@@ -595,8 +594,8 @@ func NewProxyHandler(registry *SafeWAFRegistry) *ProxyHandler {
 
 // Close stops background health checks and coordinator resources.
 func (h *ProxyHandler) Close() error {
+	h.registry.stopCertificates()
 	h.runtimeMu.Lock()
-	defer h.runtimeMu.Unlock()
 	h.healthChecksMu.Lock()
 	if h.healthChecksStop != nil {
 		h.healthChecksStop()
@@ -604,9 +603,7 @@ func (h *ProxyHandler) Close() error {
 	}
 	h.healthChecksMu.Unlock()
 	var errs []error
-	if coordinator := h.coordinator.Swap(nil); coordinator != nil {
-		errs = append(errs, coordinator.Close())
-	}
+	coordinator := h.coordinator.Swap(nil)
 	h.geoMu.Lock()
 	if h.geoIP != nil {
 		errs = append(errs, h.geoIP.Close())
@@ -616,12 +613,17 @@ func (h *ProxyHandler) Close() error {
 	if transport, ok := h.sidecarClient.Transport.(*http.Transport); ok {
 		transport.CloseIdleConnections()
 	}
-	var states []*TenantState
-	h.tenantStates.Range(func(_, value any) bool {
-		states = append(states, value.(*TenantState))
-		return true
-	})
-	closeTenantStates(states, nil)
+	h.registry.Lock()
+	previous := h.registry.mapping
+	h.registry.mapping = nil
+	h.registry.wildcards = nil
+	h.registry.Unlock()
+	h.retireTenants(previous)
+	h.runtimeMu.Unlock()
+	if coordinator != nil {
+		coordinator.users.Wait()
+		errs = append(errs, coordinator.Close())
+	}
 	return errors.Join(errs...)
 }
 
@@ -670,6 +672,11 @@ func (h *ProxyHandler) applyResponseMasking(resp *http.Response, rules []Respons
 		return fmt.Errorf("%w: Content-Encoding %q is not supported", errResponseInspection, encoding)
 	}
 	limit := h.responseMaskingLimit.Load()
+	if resp.Request != nil {
+		if info := requestInfoFrom(resp.Request); info != nil && info.responseLimit > 0 {
+			limit = info.responseLimit
+		}
+	}
 	if limit <= 0 {
 		limit = defaultRequestBodyCap
 	}
@@ -950,40 +957,55 @@ func (h *ProxyHandler) buildTenantState(fqdn string, tenant Tenant) (*TenantStat
 	}
 
 	tenantState := &TenantState{upstreams: upstreams}
+	tenantState.refs.Store(1)
 	return tenantState, nil
 }
 
-func (h *ProxyHandler) replaceTenantStates(next map[string]*TenantState) {
-	var previous []*TenantState
-	h.tenantStates.Range(func(key, value any) bool {
-		previous = append(previous, value.(*TenantState))
-		h.tenantStates.Delete(key)
-		return true
-	})
-	retained := make(map[[2]string]bool)
-	for fqdn, state := range next {
-		h.tenantStates.Store(fqdn, state)
-		for _, upstream := range state.upstreams {
-			retained[[2]string{upstream.Tenant, upstream.URL.Redacted()}] = true
-		}
-	}
-	closeTenantStates(previous, retained)
+type upstreamLabels struct{ tenant, url string }
+
+func (u *UpstreamServer) labels() upstreamLabels {
+	return upstreamLabels{u.Tenant, u.URL.Redacted()}
 }
 
-// closeTenantStates releases replaced tenant states. Metric series of
-// upstreams that the next configuration keeps are left in place.
-func closeTenantStates(states []*TenantState, retained map[[2]string]bool) {
+// Claim labels before dropping the previous publication reference. Multiple
+// draining generations can share labels even after removal and reintroduction.
+func (h *ProxyHandler) retainMetrics(states map[string]*TenantState) {
 	for _, state := range states {
 		for _, upstream := range state.upstreams {
-			labels := [2]string{upstream.Tenant, upstream.URL.Redacted()}
-			if retained[labels] {
-				continue
-			}
-			upstreamHealthy.DeleteLabelValues(labels[0], labels[1])
-			upstreamRequestsTotal.DeletePartialMatch(prometheus.Labels{"tenant": labels[0], "upstream": labels[1]})
+			h.metricOwners[upstream.labels()]++
 		}
 	}
-	closeTenantStateTransports(states)
+}
+
+func (h *ProxyHandler) releaseTenant(state *TenantState) {
+	if state.refs.Add(-1) != 0 {
+		return
+	}
+	h.runtimeMu.Lock()
+	defer h.runtimeMu.Unlock()
+	h.closeTenantState(state)
+}
+
+func (h *ProxyHandler) retireTenants(previous map[string]Entry) {
+	for _, entry := range previous {
+		if entry.state != nil && entry.state.refs.Add(-1) == 0 {
+			h.closeTenantState(entry.state)
+		}
+	}
+}
+
+func (h *ProxyHandler) closeTenantState(state *TenantState) {
+	for _, upstream := range state.upstreams {
+		label := upstream.labels()
+		h.metricOwners[label]--
+		if h.metricOwners[label] > 0 {
+			continue
+		}
+		delete(h.metricOwners, label)
+		upstreamHealthy.DeleteLabelValues(label.tenant, label.url)
+		upstreamRequestsTotal.DeletePartialMatch(prometheus.Labels{"tenant": label.tenant, "upstream": label.url})
+	}
+	closeTenantStateTransports([]*TenantState{state})
 }
 
 func closeTenantStateTransports(states []*TenantState) {
@@ -999,12 +1021,13 @@ func closeTenantStateTransports(states []*TenantState) {
 // probeTenantStates checks every upstream once, in parallel, and waits for the
 // results. Reload calls it before publishing so new tenants never serve
 // traffic with unknown upstream health.
-func (h *ProxyHandler) probeTenantStates(states map[string]*TenantState) {
+func (h *ProxyHandler) probeTenantStates(ctx context.Context, states map[string]*TenantState) {
 	var wg sync.WaitGroup
 	for _, state := range states {
 		for _, upstream := range state.upstreams {
 			wg.Go(func() {
-				h.performCheck(upstream)
+				// Candidates are private until publication, including their metrics.
+				upstream.isHealthy.Store(checkUpstream(ctx, upstream) == nil)
 			})
 		}
 	}
@@ -1014,6 +1037,11 @@ func (h *ProxyHandler) probeTenantStates(states map[string]*TenantState) {
 func (h *ProxyHandler) startHealthChecksForStates(ctx context.Context, states map[string]*TenantState) {
 	for _, state := range states {
 		for _, upstream := range state.upstreams {
+			var healthy float64
+			if upstream.isHealthy.Load() {
+				healthy = 1
+			}
+			upstreamHealthy.WithLabelValues(upstream.Tenant, upstream.URL.Redacted()).Set(healthy)
 			go h.healthCheck(ctx, upstream)
 		}
 	}
@@ -1032,7 +1060,7 @@ func (h *ProxyHandler) healthCheck(ctx context.Context, upstream *UpstreamServer
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			h.performCheck(upstream)
+			h.performCheck(ctx, upstream)
 		}
 	}
 }
@@ -1048,27 +1076,28 @@ func (h *ProxyHandler) crowdSecHealthCheck(ctx context.Context, bouncer *csbounc
 			probeCtx, cancel := context.WithTimeout(ctx, securityDependencyTimeout)
 			_, err := bouncer.Get(probeCtx, "127.0.0.1")
 			cancel()
-			h.crowdsecHealthy.Store(err == nil)
+			h.recordCrowdSec(bouncer, err == nil)
 		}
 	}
 }
 
 // checkUpstream runs one active health check: an HTTP GET when a path is
 // configured, otherwise a TCP connect.
-func checkUpstream(upstream *UpstreamServer) error {
+func checkUpstream(ctx context.Context, upstream *UpstreamServer) error {
 	timeout := upstream.healthCheck.Timeout
 	if timeout <= 0 {
 		timeout = defaultHealthCheckTimeout
 	}
 	if upstream.healthCheck.Path == "" || upstream.healthClient == nil {
-		conn, err := net.DialTimeout("tcp", upstreamDialAddress(upstream.URL), timeout)
+		dialer := net.Dialer{Timeout: timeout}
+		conn, err := dialer.DialContext(ctx, "tcp", upstreamDialAddress(upstream.URL))
 		if err != nil {
 			return err
 		}
 		return conn.Close()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	checkURL := upstream.URL.JoinPath(upstream.healthCheck.Path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checkURL.String(), nil)
@@ -1088,8 +1117,14 @@ func checkUpstream(upstream *UpstreamServer) error {
 	return nil
 }
 
-func (h *ProxyHandler) performCheck(upstream *UpstreamServer) {
-	if err := checkUpstream(upstream); err != nil {
+func (h *ProxyHandler) performCheck(ctx context.Context, upstream *UpstreamServer) {
+	err := checkUpstream(ctx, upstream)
+	h.runtimeMu.RLock()
+	defer h.runtimeMu.RUnlock()
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
 		upstreamHealthy.WithLabelValues(upstream.Tenant, upstream.URL.Redacted()).Set(0)
 		if upstream.isHealthy.Load() {
 			ErrorLog.WithField("upstream", upstream.URL.Redacted()).Warnf("Upstream is down: %v", err)
@@ -1160,14 +1195,16 @@ func (h *ProxyHandler) checkBasicAuth(r *http.Request, credentials []BasicAuthCr
 		}
 		userKnown = true
 		cacheKey := h.basicAuthCacheKey(user, pass, cred.Password)
-		if _, cached := h.basicAuthCache.Get(cacheKey); cached {
+		var cached bool
+		h.withCurrentCache(r, func() { _, cached = h.basicAuthCache.Get(cacheKey) })
+		if cached {
 			authenticated = true
 			break
 		}
 		// Note: This only supports bcrypt hashes. If other formats are needed,
 		// a more comprehensive htpasswd library or custom logic is required.
 		if bcrypt.CompareHashAndPassword([]byte(cred.Password), []byte(pass)) == nil {
-			h.basicAuthCache.Add(cacheKey, struct{}{})
+			h.withCurrentCache(r, func() { h.basicAuthCache.Add(cacheKey, struct{}{}) })
 			authenticated = true
 			break
 		}
@@ -1282,7 +1319,7 @@ func (h *ProxyHandler) applyWAF(w http.ResponseWriter, r *http.Request, waf cora
 			http.Error(w, "Compressed request bodies cannot be inspected", http.StatusUnsupportedMediaType)
 			return true
 		}
-		limit := h.requestBodyLimit.Load()
+		limit := h.bodyLimit(r)
 		if limit <= 0 {
 			limit = defaultRequestBodyCap
 		}
@@ -1438,7 +1475,7 @@ func (h *ProxyHandler) getDependencyFailMode() string {
 	return dependencyFailOpen
 }
 
-func (h *ProxyHandler) allowRateLimitedRequest(tenant, clientIP string, policy RateLimitPolicy) bool {
+func (h *ProxyHandler) allowRateLimitedRequest(coord *Coordinator, tenant, clientIP string, policy RateLimitPolicy) bool {
 	if policy.RequestsPerMinute <= 0 {
 		return true
 	}
@@ -1446,9 +1483,10 @@ func (h *ProxyHandler) allowRateLimitedRequest(tenant, clientIP string, policy R
 	key := tenant + ":" + rateLimitClientKey(clientIP)
 
 	// Try Distributed Rate Limiting (Native RPC Coordinator)
-	if coord := h.coordinator.Load(); coord != nil {
+	if coord != nil {
 		perSecond := float64(policy.RequestsPerMinute) / 60.0
 		allowed, err := coord.Allow(key, perSecond, policy.Burst)
+		coord.observation.record(err == nil)
 		if err != nil {
 			h.coordinatorLog.Do(func() {
 				ErrorLog.Warnf("Coordinator rate limit check failed for %s: %v. Falling back to local.", key, err)
@@ -1458,51 +1496,55 @@ func (h *ProxyHandler) allowRateLimitedRequest(tenant, clientIP string, policy R
 		}
 	}
 
-	// Local Fallback (LRU)
-	if entryValue, ok := h.rateLimiters.Get(key); ok {
-		if entryValue.requestsPerMinute == policy.RequestsPerMinute && entryValue.burst == policy.Burst {
-			return entryValue.limiter.Allow()
-		}
+	// Concurrent revisions share a bucket only when their effective policies match.
+	perSecond := float64(policy.RequestsPerMinute) / 60
+	key = limiterKey(key, perSecond, policy.Burst)
+	if limiter, ok := h.rateLimiters.Get(key); ok {
+		return limiter.Allow()
 	}
-
 	h.rateLimiterMu.Lock()
 	defer h.rateLimiterMu.Unlock()
-	if entryValue, ok := h.rateLimiters.Get(key); ok {
-		if entryValue.requestsPerMinute == policy.RequestsPerMinute && entryValue.burst == policy.Burst {
-			return entryValue.limiter.Allow()
-		}
+	limiter, ok := h.rateLimiters.Get(key)
+	if !ok {
+		limiter = rate.NewLimiter(rate.Limit(perSecond), policy.Burst)
+		h.rateLimiters.Add(key, limiter)
 	}
-
-	perSecond := rate.Limit(float64(policy.RequestsPerMinute) / 60.0)
-	replacement := &rateLimiterState{
-		requestsPerMinute: policy.RequestsPerMinute,
-		burst:             policy.Burst,
-		limiter:           rate.NewLimiter(perSecond, policy.Burst),
-	}
-	h.rateLimiters.Add(key, replacement)
-	return replacement.limiter.Allow()
+	return limiter.Allow()
 }
 
 // crowdSecBanned asks CrowdSec LAPI whether clientIP is banned. Verdicts are
 // cached for crowdsec.cache_ttl so LAPI is not queried for every request.
-func (h *ProxyHandler) crowdSecBanned(ctx context.Context, bouncer *csbouncer.LiveBouncer, clientIP string) (bool, error) {
-	ttl := time.Duration(h.crowdsecCacheTTL.Load())
+func (h *ProxyHandler) crowdSecBanned(ctx context.Context, bouncer *csbouncer.LiveBouncer, cache *lru.Cache[string, crowdsecDecision], ttl time.Duration, clientIP string) (bool, error) {
 	now := time.Now()
 	if ttl > 0 {
-		if decision, ok := h.crowdsecCache.Get(clientIP); ok && now.Before(decision.expires) {
+		if decision, ok := cache.Get(clientIP); ok && now.Before(decision.expires) {
 			return decision.banned, nil
 		}
 	}
 	dependencyCtx, cancel := context.WithTimeout(ctx, securityDependencyTimeout)
 	decisions, err := bouncer.Get(dependencyCtx, clientIP)
 	cancel()
-	h.crowdsecHealthy.Store(err == nil)
+	h.recordCrowdSec(bouncer, err == nil)
 	if err != nil {
 		return false, err
 	}
 	banned := decisions != nil && len(*decisions) > 0
 	if ttl > 0 {
-		h.crowdsecCache.Add(clientIP, crowdsecDecision{banned: banned, expires: now.Add(ttl)})
+		cache.Add(clientIP, crowdsecDecision{banned: banned, expires: now.Add(ttl)})
 	}
 	return banned, nil
+}
+
+func (h *ProxyHandler) resetCrowdSecCache() {
+	h.crowdsecCache, _ = lru.New[string, crowdsecDecision](50000)
+}
+
+// A canceled probe or an older request must not change current readiness.
+func (h *ProxyHandler) recordCrowdSec(bouncer *csbouncer.LiveBouncer, healthy bool) {
+	h.runtimeMu.RLock()
+	defer h.runtimeMu.RUnlock()
+	if h.bouncer.Load() == bouncer {
+		h.crowdsecHealthy.Store(healthy)
+		h.crowdObservation.record(healthy)
+	}
 }

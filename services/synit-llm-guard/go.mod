@@ -1,6 +1,6 @@
 module github.com/synit-io/synit-waf/services/synit-llm-guard
 
-go 1.27.3
+go 1.27.5
 
 require github.com/knights-analytics/hugot v0.9.0
 

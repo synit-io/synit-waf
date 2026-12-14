@@ -8,7 +8,7 @@ This guide builds Synit WAF, places it in front of a local test service, verifie
 - Git
 - Python 3
 - `curl`
-- Go 1.27.3 or newer only if running from source
+- Go 1.27.5 or newer only if running from source
 
 ## Fast verification
 

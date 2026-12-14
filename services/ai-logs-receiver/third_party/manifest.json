@@ -37,7 +37,7 @@
       ]
     }
   ],
-  "notice_sha256": "dc51d9481b84fa9979356b111da7217b32e3ee6ceec07eb785cbe53171bd5b73",
+  "notice_sha256": "c7e6fb887fbb0c81ce0bebf1efb1479c2057107cc9146bd434f41e569d83a5f8",
   "dependencies": [
     {
       "path": "go.dev/toolchain",
@@ -1308,7 +1308,7 @@
     },
     {
       "path": "golang.org/x/crypto",
-      "version": "v0.59.0",
+      "version": "v0.60.0",
       "license": "BSD-3-Clause",
       "used_by": [
         "synit-waf"
@@ -1362,7 +1362,7 @@
     },
     {
       "path": "golang.org/x/net",
-      "version": "v0.62.0",
+      "version": "v0.64.0",
       "license": "BSD-3-Clause",
       "used_by": [
         "synit-waf"

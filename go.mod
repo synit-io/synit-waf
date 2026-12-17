@@ -1,6 +1,6 @@
 module github.com/synit-io/synit-waf
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/caddyserver/certmagic v0.25.6

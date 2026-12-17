@@ -37,7 +37,7 @@
       ]
     }
   ],
-  "notice_sha256": "c7e6fb887fbb0c81ce0bebf1efb1479c2057107cc9146bd434f41e569d83a5f8",
+  "notice_sha256": "df4876e70304b691a3275eb51c905262349d5db3b21d10c6b9c30e074875df42",
   "dependencies": [
     {
       "path": "go.dev/toolchain",
@@ -1136,7 +1136,7 @@
     },
     {
       "path": "github.com/tidwall/gjson",
-      "version": "v1.21.0",
+      "version": "v1.21.3",
       "license": "MIT",
       "used_by": [
         "synit-waf"
@@ -1164,7 +1164,7 @@
     },
     {
       "path": "github.com/tidwall/pretty",
-      "version": "v1.3.0",
+      "version": "v1.3.1",
       "license": "MIT",
       "used_by": [
         "synit-waf"
@@ -1308,7 +1308,7 @@
     },
     {
       "path": "golang.org/x/crypto",
-      "version": "v0.60.0",
+      "version": "v0.61.0",
       "license": "BSD-3-Clause",
       "used_by": [
         "synit-waf"
@@ -1402,7 +1402,24 @@
       "version": "v0.50.0",
       "license": "BSD-3-Clause",
       "used_by": [
-        "synit-llm-guard",
+        "synit-llm-guard"
+      ],
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+        },
+        {
+          "name": "PATENTS",
+          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc"
+        }
+      ]
+    },
+    {
+      "path": "golang.org/x/sys",
+      "version": "v0.51.0",
+      "license": "BSD-3-Clause",
+      "used_by": [
         "synit-waf"
       ],
       "license_files": [
@@ -1421,7 +1438,24 @@
       "version": "v0.44.0",
       "license": "BSD-3-Clause",
       "used_by": [
-        "synit-llm-guard",
+        "synit-llm-guard"
+      ],
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+        },
+        {
+          "name": "PATENTS",
+          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc"
+        }
+      ]
+    },
+    {
+      "path": "golang.org/x/text",
+      "version": "v0.45.0",
+      "license": "BSD-3-Clause",
+      "used_by": [
         "synit-waf"
       ],
       "license_files": [

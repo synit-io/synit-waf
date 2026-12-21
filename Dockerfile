@@ -4,7 +4,7 @@
 # third_party/, LICENSE, and NOTICE; .dockerignore excludes the rest.
 
 # Stage 1: build a static binary (no cgo, so no C toolchain is needed).
-FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 WORKDIR /src
 

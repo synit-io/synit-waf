@@ -31,6 +31,7 @@ require (
 	github.com/crowdsecurity/go-cs-lib v0.0.25 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/ebitengine/purego v0.11.2 // indirect
+	github.com/go-json-experiment/json v0.0.0-20260214004413-d219187c3433 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/go-openapi/analysis v1.0.1 // indirect
 	github.com/go-openapi/errors v0.22.9 // indirect
@@ -57,8 +58,10 @@ require (
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
 	github.com/google/go-querystring v1.2.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/kaptinlin/jsonpointer v0.4.28 // indirect
+	github.com/kaptinlin/go-i18n v0.3.1 // indirect
+	github.com/kaptinlin/jsonpointer v0.4.17 // indirect
 	github.com/kaptinlin/jsonschema v0.9.10 // indirect
+	github.com/kaptinlin/messageformat-go v0.4.19 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.1 // indirect
 	github.com/libdns/libdns v1.1.1 // indirect
 	github.com/lufia/plan9stats v0.0.0-20260802145828-341c2f0c90b5 // indirect
@@ -78,7 +81,6 @@ require (
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
 	github.com/valllabh/ocsf-schema-golang v1.0.3 // indirect
-	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	github.com/zeebo/blake3 v0.2.4 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
@@ -93,3 +95,10 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	rsc.io/binaryregexp v0.2.0 // indirect
 )
+
+// Coraza v3.8.2 calls schema.GetUnresolvedReferenceURIs, which kaptinlin/jsonschema
+// renamed to UnresolvedReferenceURIs in v0.6.11. Our graph resolves jsonschema
+// higher than v0.6.10 (crowdsec requires v0.7.7), so pin the last compatible
+// version until coraza ships the santhosh-tekuri/jsonschema/v6 migration
+// (corazawaf/coraza#1886). Remove this replace once coraza v3.8.3+ is out.
+replace github.com/kaptinlin/jsonschema => github.com/kaptinlin/jsonschema v0.6.10

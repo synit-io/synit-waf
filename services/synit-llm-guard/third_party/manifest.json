@@ -37,7 +37,7 @@
       ]
     }
   ],
-  "notice_sha256": "d7853dc88f4c329997eabf9020605790ce2af91b83bed1697e3ef72c91497314",
+  "notice_sha256": "c81f39d52baae20eeb5bb1430795f617573457952b7091d508c0f53097be0591",
   "dependencies": [
     {
       "path": "go.dev/toolchain",
@@ -266,6 +266,28 @@
         {
           "name": "LICENSE",
           "sha256": "2dfbe6d2b5eb18b55148f3805d88648a09e0d17e38428123259afb08c8996e37"
+        }
+      ]
+    },
+    {
+      "path": "github.com/go-json-experiment/json",
+      "version": "v0.0.0-20260214004413-d219187c3433",
+      "license": "BSD-3-Clause",
+      "used_by": [
+        "synit-waf"
+      ],
+      "license_files": [
+        {
+          "name": "AUTHORS",
+          "sha256": "5aa3167c44245f0b12b27195d85c6a8c8e067cfdd511059daa4d7b3c5b232129"
+        },
+        {
+          "name": "CONTRIBUTORS",
+          "sha256": "fa714cb1012a065fbe08b174eb1f5604327bd24d42dab2c461878ce36f68d0c9"
+        },
+        {
+          "name": "LICENSE",
+          "sha256": "14a34c4db2d21bf9cf80d028b802cd22fed9bf597a6c2db7ce30ee6ffd04967a"
         }
       ]
     },
@@ -851,8 +873,22 @@
       ]
     },
     {
+      "path": "github.com/kaptinlin/go-i18n",
+      "version": "v0.3.1",
+      "license": "MIT",
+      "used_by": [
+        "synit-waf"
+      ],
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "sha256": "69a46310648703f06f79920ab4be6931f1ce48832a730179a4ec282fa5ce4897"
+        }
+      ]
+    },
+    {
       "path": "github.com/kaptinlin/jsonpointer",
-      "version": "v0.4.28",
+      "version": "v0.4.17",
       "license": "MIT",
       "used_by": [
         "synit-waf"
@@ -868,13 +904,29 @@
       "path": "github.com/kaptinlin/jsonschema",
       "version": "v0.9.10",
       "license": "MIT",
+      "replaced_by_path": "github.com/kaptinlin/jsonschema",
+      "replaced_by_version": "v0.6.10",
       "used_by": [
         "synit-waf"
       ],
       "license_files": [
         {
           "name": "LICENSE",
-          "sha256": "69a46310648703f06f79920ab4be6931f1ce48832a730179a4ec282fa5ce4897"
+          "sha256": "5d814ade985a3820b8bafba311ea323ab1929a7d864a5a7c3e6cfeb283cd42c5"
+        }
+      ]
+    },
+    {
+      "path": "github.com/kaptinlin/messageformat-go",
+      "version": "v0.4.19",
+      "license": "MIT",
+      "used_by": [
+        "synit-waf"
+      ],
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "sha256": "1766eeb91913342046a674bb922a37530b3ee14feec3c100ed7d2a6a948f3a6d"
         }
       ]
     },
@@ -1229,20 +1281,6 @@
         {
           "name": "LICENSE",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
-        }
-      ]
-    },
-    {
-      "path": "github.com/yosida95/uritemplate/v3",
-      "version": "v3.0.2",
-      "license": "BSD-3-Clause",
-      "used_by": [
-        "synit-waf"
-      ],
-      "license_files": [
-        {
-          "name": "LICENSE",
-          "sha256": "0761aadfb1921103752869ee942d4a71bdd54494697684d4b13dc17ad9781191"
         }
       ]
     },

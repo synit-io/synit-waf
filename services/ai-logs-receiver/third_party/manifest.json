@@ -37,7 +37,7 @@
       ]
     }
   ],
-  "notice_sha256": "df4876e70304b691a3275eb51c905262349d5db3b21d10c6b9c30e074875df42",
+  "notice_sha256": "d7853dc88f4c329997eabf9020605790ce2af91b83bed1697e3ef72c91497314",
   "dependencies": [
     {
       "path": "go.dev/toolchain",
@@ -131,7 +131,7 @@
     },
     {
       "path": "github.com/corazawaf/coraza/v3",
-      "version": "v3.8.1",
+      "version": "v3.8.2",
       "license": "Apache-2.0",
       "used_by": [
         "synit-waf"
@@ -145,7 +145,7 @@
     },
     {
       "path": "github.com/corazawaf/libinjection-go",
-      "version": "v0.3.5",
+      "version": "v0.3.7",
       "license": "BSD-3-Clause",
       "used_by": [
         "synit-waf"
@@ -219,6 +219,20 @@
       "license": "Apache-2.0",
       "used_by": [
         "synit-waf"
+      ],
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ]
+    },
+    {
+      "path": "github.com/ebitengine/purego",
+      "version": "v0.11.3",
+      "license": "Apache-2.0",
+      "used_by": [
+        "synit-llm-guard"
       ],
       "license_files": [
         {
@@ -678,8 +692,22 @@
       ]
     },
     {
+      "path": "github.com/gomlx/compute-cuda",
+      "version": "v0.1.6",
+      "license": "Apache-2.0",
+      "used_by": [
+        "synit-llm-guard"
+      ],
+      "license_files": [
+        {
+          "name": "LICENSE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ]
+    },
+    {
       "path": "github.com/gomlx/compute-onnx",
-      "version": "v0.1.33",
+      "version": "v0.1.42",
       "license": "Apache-2.0",
       "used_by": [
         "synit-llm-guard"
@@ -693,7 +721,7 @@
     },
     {
       "path": "github.com/gomlx/compute",
-      "version": "v0.1.33",
+      "version": "v0.1.41",
       "license": "Apache-2.0",
       "used_by": [
         "synit-llm-guard"
@@ -721,7 +749,7 @@
     },
     {
       "path": "github.com/gomlx/go-huggingface",
-      "version": "v0.4.40",
+      "version": "v0.4.49",
       "license": "Apache-2.0",
       "used_by": [
         "synit-llm-guard"
@@ -735,7 +763,7 @@
     },
     {
       "path": "github.com/gomlx/gomlx",
-      "version": "v0.28.39",
+      "version": "v0.28.48",
       "license": "Apache-2.0",
       "used_by": [
         "synit-llm-guard"
@@ -749,7 +777,7 @@
     },
     {
       "path": "github.com/gomlx/onnx-gomlx",
-      "version": "v0.5.36",
+      "version": "v0.5.45",
       "license": "Apache-2.0",
       "used_by": [
         "synit-llm-guard"
@@ -866,7 +894,7 @@
     },
     {
       "path": "github.com/knights-analytics/hugot",
-      "version": "v0.9.0",
+      "version": "v0.9.1",
       "license": "Apache-2.0",
       "used_by": [
         "synit-llm-guard"
@@ -1308,7 +1336,7 @@
     },
     {
       "path": "golang.org/x/crypto",
-      "version": "v0.61.0",
+      "version": "v0.62.0",
       "license": "BSD-3-Clause",
       "used_by": [
         "synit-waf"
@@ -1326,7 +1354,7 @@
     },
     {
       "path": "golang.org/x/exp",
-      "version": "v0.0.0-20261124000051-d6646c509b6d",
+      "version": "v0.0.0-20261211212107-2c960c75c82f",
       "license": "BSD-3-Clause",
       "used_by": [
         "synit-llm-guard"
@@ -1344,7 +1372,7 @@
     },
     {
       "path": "golang.org/x/image",
-      "version": "v0.48.0",
+      "version": "v0.49.0",
       "license": "BSD-3-Clause",
       "used_by": [
         "synit-llm-guard"
@@ -1362,7 +1390,7 @@
     },
     {
       "path": "golang.org/x/net",
-      "version": "v0.64.0",
+      "version": "v0.65.0",
       "license": "BSD-3-Clause",
       "used_by": [
         "synit-waf"
@@ -1399,46 +1427,11 @@
     },
     {
       "path": "golang.org/x/sys",
-      "version": "v0.50.0",
-      "license": "BSD-3-Clause",
-      "used_by": [
-        "synit-llm-guard"
-      ],
-      "license_files": [
-        {
-          "name": "LICENSE",
-          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
-        },
-        {
-          "name": "PATENTS",
-          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc"
-        }
-      ]
-    },
-    {
-      "path": "golang.org/x/sys",
       "version": "v0.51.0",
       "license": "BSD-3-Clause",
       "used_by": [
+        "synit-llm-guard",
         "synit-waf"
-      ],
-      "license_files": [
-        {
-          "name": "LICENSE",
-          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
-        },
-        {
-          "name": "PATENTS",
-          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc"
-        }
-      ]
-    },
-    {
-      "path": "golang.org/x/text",
-      "version": "v0.44.0",
-      "license": "BSD-3-Clause",
-      "used_by": [
-        "synit-llm-guard"
       ],
       "license_files": [
         {
@@ -1456,6 +1449,7 @@
       "version": "v0.45.0",
       "license": "BSD-3-Clause",
       "used_by": [
+        "synit-llm-guard",
         "synit-waf"
       ],
       "license_files": [

@@ -28,7 +28,7 @@ Repository rules that are not visible from the code alone:
 - Rule IDs `440000`-`440099` are reserved for directives the WAF generates itself.
 - A configuration change touches `internal/waf/config.go`, `internal/waf/config_validation.go`, their tests, `assets/config.sample.yml`, and `docs/configuration.md` together.
 - The order of checks in `internal/waf/middleware_serve.go` is security behaviour; a change to it needs a test that proves the new order.
-- A dependency change regenerates `third_party/` with `make notices` and must not add a GPL, AGPL, or LGPL dependency.
+- A dependency change regenerates `third_party/` with `make notices` and must not add a GPL, AGPL, or LGPL dependency. CI skips the notices check on Dependabot PRs (Dependabot cannot run `make notices`); the Third-Party Notices workflow (`.github/workflows/notices.yml`) regenerates notices after every push to `main` and opens a follow-up PR, gated on the copyleft check.
 - The licence is Apache-2.0. Contributions are accepted under the same licence with a DCO sign-off.
 
 ## Role

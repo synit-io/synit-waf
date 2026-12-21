@@ -86,12 +86,20 @@ jobs:
         working-directory: services/synit-llm-guard
         run: go test -v -race ./...
       - name: Verify modules and third-party notices
+        env:
+          ACTOR: ${{ github.actor }}
         run: |
           go mod verify
           for module in services/ai-logs-receiver services/synit-llm-guard; do
             (cd "$module" && go mod verify)
           done
-          go run ./tools/thirdparty -check
+          # Dependabot updates go.mod/go.sum but cannot run make notices, so
+          # its PRs would always fail this check. The Third-Party Notices
+          # workflow opens a follow-up PR with regenerated notices after the
+          # merge to main. Human PRs still get the early warning.
+          if [ "$ACTOR" != "dependabot[bot]" ]; then
+            go run ./tools/thirdparty -check
+          fi
       - name: Scan for reachable Go vulnerabilities
         run: |
           go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...

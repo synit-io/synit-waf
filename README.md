@@ -210,10 +210,10 @@ Self-hosted Compose, Kubernetes, and Docker Swarm templates are available under 
 Images are published only to Docker Hub. To pull a versioned release:
 
 ```bash
-docker pull synitio/synit-waf:1.0.0
+docker pull synitio/synit-waf:1.1.2
 ```
 
-For production, pin the digest as well (`synitio/synit-waf:1.0.0@sha256:<digest>`), so a moved tag cannot change what runs. Images are built for `linux/amd64` and `linux/arm64`.
+For production, pin the digest as well (`synitio/synit-waf:1.1.2@sha256:<digest>`), so a moved tag cannot change what runs. Images are built for `linux/amd64` and `linux/arm64`.
 
 Build the optional services from their own Docker contexts as described in [deployment models](./docs/deployment_models.md#build-the-optional-services), the [LLM guard README](./services/synit-llm-guard/README.md#container), and the [AI Logs Receiver README](./services/ai-logs-receiver/README.md#container). The Compose examples use local add-on tags; Kubernetes requires an image you build and push to your own registry.
 

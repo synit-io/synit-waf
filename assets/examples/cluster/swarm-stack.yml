@@ -5,8 +5,8 @@
 services:
   synit-waf:
     # Versioned images are published on Docker Hub. Pin the digest in production:
-    # synitio/synit-waf:1.0.0@sha256:<digest of the release image>
-    image: synitio/synit-waf:1.0.0
+    # synitio/synit-waf:1.1.2@sha256:<digest of the release image>
+    image: synitio/synit-waf:1.1.2
     environment:
       EDGE_WAF_CONFIG: /etc/waf/config.yml
       WAF_GLOBAL_ADMIN_ADDRESS: 0.0.0.0:9090

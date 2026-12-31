@@ -387,7 +387,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-github.com/corazawaf/coraza/v3 v3.8.2
+github.com/corazawaf/coraza/v3 v3.9.0
 Used by: synit-waf
 
 --- LICENSE (SHA-256: a43abab7fef3fa61ee401e550ab693cb1df94ed58e0fdc4d722ae04202bbf0ff) ---
@@ -9261,7 +9261,7 @@ Used by: synit-waf
    limitations under the License.
 
 --------------------------------------------------------------------------------
-github.com/oschwald/geoip2-golang/v2 v2.5.0
+github.com/oschwald/geoip2-golang/v2 v2.6.1
 Used by: synit-waf
 
 --- LICENSE (SHA-256: cb89cb8d744d4890187eb3e98fa36f644adf2e56866faba0af891f55493ac522) ---
@@ -9283,7 +9283,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------------
-github.com/oschwald/maxminddb-golang/v2 v2.8.0
+github.com/oschwald/maxminddb-golang/v2 v2.10.1
 Used by: synit-waf
 
 --- LICENSE (SHA-256: cb89cb8d744d4890187eb3e98fa36f644adf2e56866faba0af891f55493ac522) ---
@@ -10338,7 +10338,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-github.com/tidwall/gjson v1.21.3
+github.com/tidwall/gjson v1.22.1
 Used by: synit-waf
 
 --- LICENSE (SHA-256: be83ad53208d03a9fe08c7fac231cabf79422989ef5706bff217bd35104ebf07) ---
@@ -10365,7 +10365,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-github.com/tidwall/match v1.2.0
+github.com/tidwall/match v1.2.2
 Used by: synit-waf
 
 --- LICENSE (SHA-256: be83ad53208d03a9fe08c7fac231cabf79422989ef5706bff217bd35104ebf07) ---
@@ -10392,7 +10392,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-github.com/tidwall/pretty v1.3.1
+github.com/tidwall/pretty v1.3.2
 Used by: synit-waf
 
 --- LICENSE (SHA-256: 0ca70311227fe097c662dece3f359e3317fa7f9d41f8d29eb45fc5135e216139) ---

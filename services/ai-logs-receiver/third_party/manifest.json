@@ -37,7 +37,7 @@
       ]
     }
   ],
-  "notice_sha256": "c81f39d52baae20eeb5bb1430795f617573457952b7091d508c0f53097be0591",
+  "notice_sha256": "b5e38ce2f67bf2e6559af388ca1b97603a93ba61d24c0241ef7e16714e8e88c3",
   "dependencies": [
     {
       "path": "go.dev/toolchain",
@@ -131,7 +131,7 @@
     },
     {
       "path": "github.com/corazawaf/coraza/v3",
-      "version": "v3.8.2",
+      "version": "v3.9.0",
       "license": "Apache-2.0",
       "used_by": [
         "synit-waf"
@@ -1060,7 +1060,7 @@
     },
     {
       "path": "github.com/oschwald/geoip2-golang/v2",
-      "version": "v2.5.0",
+      "version": "v2.6.1",
       "license": "ISC",
       "used_by": [
         "synit-waf"
@@ -1074,7 +1074,7 @@
     },
     {
       "path": "github.com/oschwald/maxminddb-golang/v2",
-      "version": "v2.8.0",
+      "version": "v2.10.1",
       "license": "ISC",
       "used_by": [
         "synit-waf"
@@ -1216,7 +1216,7 @@
     },
     {
       "path": "github.com/tidwall/gjson",
-      "version": "v1.21.3",
+      "version": "v1.22.1",
       "license": "MIT",
       "used_by": [
         "synit-waf"
@@ -1230,7 +1230,7 @@
     },
     {
       "path": "github.com/tidwall/match",
-      "version": "v1.2.0",
+      "version": "v1.2.2",
       "license": "MIT",
       "used_by": [
         "synit-waf"
@@ -1244,7 +1244,7 @@
     },
     {
       "path": "github.com/tidwall/pretty",
-      "version": "v1.3.1",
+      "version": "v1.3.2",
       "license": "MIT",
       "used_by": [
         "synit-waf"

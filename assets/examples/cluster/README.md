@@ -13,7 +13,7 @@ Request processing is local to each replica. You can scale from 1 to N replicas 
 
 ## Deploy
 
-`swarm-stack.yml` references the Docker Hub image `synitio/synit-waf:1.0.0`. Set the version you want to run and append the image digest (`synitio/synit-waf:1.0.0@sha256:<digest>`) so every node runs the same image. The stack expects `/etc/waf/config.yml`, `/etc/waf/rules`, `/etc/waf/geoip` and `/etc/waf/certs` on every node that runs a replica. Then deploy:
+`swarm-stack.yml` references the Docker Hub image `synitio/synit-waf:1.1.2`. Set the version you want to run and append the image digest (`synitio/synit-waf:1.1.2@sha256:<digest>`) so every node runs the same image. The stack expects `/etc/waf/config.yml`, `/etc/waf/rules`, `/etc/waf/geoip` and `/etc/waf/certs` on every node that runs a replica. Then deploy:
 
 ```bash
 docker stack deploy -c assets/examples/cluster/swarm-stack.yml synit-waf-cluster

@@ -17,7 +17,7 @@ Point liveness, startup, and readiness probes at the admin listener. Keep it on 
 
 **GitHub workflows build and publish only the main `synit-waf` image. Operators must build the optional LLM guard and AI Logs Receiver themselves; no add-on release images are published.**
 
-WAF release images are published only to Docker Hub as `synitio/synit-waf` with the tags `1.0.0`, `1.0`, `1`, and `latest` (no `v` prefix). Before production, append the digest of the release you deploy (`synitio/synit-waf:1.0.0@sha256:<digest>`) so a moved tag cannot change what runs.
+WAF release images are published only to Docker Hub as `synitio/synit-waf` with the tags `1.1.2`, `1.1`, `1`, and `latest` (no `v` prefix). Before production, append the digest of the release you deploy (`synitio/synit-waf:1.1.2@sha256:<digest>`) so a moved tag cannot change what runs.
 
 The WAF image is distroless and runs as UID `65532`. The binary is `/usr/local/bin/synit-waf`; `LICENSE`, `NOTICE`, and the third-party notices are under `/usr/share/doc/synit-waf/`. The image contains the example rule profiles under `/etc/waf/rules/profiles/` and empty `/etc/waf/certs/acme` and `/etc/waf/geoip` directories owned by the runtime user. It has no shell and no HTTP client, so container-level health checks must come from the platform (Kubernetes `httpGet` probes, a load balancer, or an external monitor), not from a command inside the container.
 
@@ -86,7 +86,7 @@ docker run -d --name synit-waf \
   -p 80:80 -p 443:443 -p 127.0.0.1:9090:9090 \
   -e WAF_GLOBAL_ADMIN_ADDRESS=0.0.0.0:9090 \
   -v /absolute/path/config.yml:/etc/waf/config.yml:ro \
-  synitio/synit-waf:1.0.0   # pin the digest: synitio/synit-waf:1.0.0@sha256:<digest>
+  synitio/synit-waf:1.1.2   # pin the digest: synitio/synit-waf:1.1.2@sha256:<digest>
 ```
 
 Mounting all of `/etc/waf` hides the packaged rule profiles, so mount individual configuration paths unless you provide your own complete directory. If the WAF manages ACME certificates, mount the configuration and rules read-only but provide a separate writable persistent mount for the configured ACME storage path.
@@ -116,7 +116,7 @@ Most request processing is stateless, but caches, active health state, global ra
 
 Both templates:
 
-- reference `synitio/synit-waf:1.0.0`; the LLM template also has a placeholder for your own guard image. Replace that reference and pin both image digests before use;
+- reference `synitio/synit-waf:1.1.2`; the LLM template also has a placeholder for your own guard image. Replace that reference and pin both image digests before use;
 - run every container with `runAsNonRoot`, UID `65532`, a read-only root filesystem, no privilege escalation, all capabilities dropped, and the `RuntimeDefault` seccomp profile;
 - set CPU and memory requests and limits; adjust them after load testing;
 - probe the admin listener (`/livez` for startup and liveness, `/readyz` for readiness) on port `9090`, and the guard's `/livez` and `/readyz` on port `5001`;

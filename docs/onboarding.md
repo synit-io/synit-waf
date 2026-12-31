@@ -24,7 +24,7 @@ It builds the current source, starts a local upstream, verifies allowed and bloc
 
 ## Run a persistent local example
 
-You can build the image from the repository or use a released image. Versioned tags exist only on Docker Hub (`synitio/synit-waf:1.0.0`); pin the digest in production (`synitio/synit-waf:1.0.0@sha256:<digest>`). The commands below build locally.
+You can build the image from the repository or use a released image. Versioned tags exist only on Docker Hub (`synitio/synit-waf:1.1.2`); pin the digest in production (`synitio/synit-waf:1.1.2@sha256:<digest>`). The commands below build locally.
 
 From the repository root, build the WAF image and create a network:
 

@@ -23,6 +23,8 @@ The WAF image is distroless and runs as UID `65532`. The binary is `/usr/local/b
 
 The container can run with a read-only root filesystem and without capabilities (binding port `80` as UID `65532` works with Docker's default unprivileged-port setting), but Coraza verifies at startup that it can create a temporary file, so `/tmp` must be writable: mount a `tmpfs` (Compose, Swarm) or an `emptyDir` (Kubernetes) there. All templates in this repository do this.
 
+Mounting a directory over `/etc/waf/rules` hides the profiles installed in the image. Mount CRS under a separate subdirectory or include the profiles in your mounted tree. Keep the same files on every replica. Follow the [profile loading order](./configuration.md#combining-a-profile-with-crs) and [reload instructions](./configuration.md#rule-files-and-rules_dir) after changing rules.
+
 ### Build the optional services
 
 From the repository root, build each add-on using its service directory as the context; the root context excludes `services/`:

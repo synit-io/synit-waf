@@ -139,7 +139,7 @@ tenants:
         - "starter"
 ```
 
-`paranoia_level` is required when `waf_enabled` is true. It sets the paranoia variables that the OWASP Core Rule Set reads and has no other effect; no CRS is bundled. Rule IDs `440000`-`440099` are reserved for rules that Synit WAF generates.
+`paranoia_level` is required when `waf_enabled` is true. It sets variables for the OWASP Core Rule Set (CRS) and other rules that use them. The starter rule above ignores these variables. Rule IDs `440000`-`440099` are reserved for rules that Synit WAF generates.
 
 Validate before starting:
 
@@ -324,7 +324,7 @@ See [deployment models](./docs/deployment_models.md) for binary, container, Kube
 
 ## Known limitations
 
-- No OWASP Core Rule Set is bundled. The repository includes two small example rule profiles. `paranoia_level` only has an effect when you supply CRS. Supply and evaluate the rules your policy requires.
+- CRS is supplied by the operator. Read [Combining a profile with CRS](docs/configuration.md#combining-a-profile-with-crs) for the WordPress and API Strict examples. When upgrading, check the [Coraza 3.9 migration notes](docs/configuration.md#migrating-from-coraza-382-to-390) before enabling enforcement.
 - Rule files under `rules_dir` are not watched. They are read again on the next configuration reload.
 - Most state is process-local. The coordinator covers per-tenant rate limiting only.
 - Configuration is file-based; there is no control-plane API or database.

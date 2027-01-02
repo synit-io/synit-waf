@@ -197,7 +197,7 @@ Every referenced name must exist. Keep rule IDs unique across included and custo
 
 ### No bundled OWASP Core Rule Set
 
-Synit WAF does not bundle the OWASP Core Rule Set (CRS) or any other complete rule set. The repository and the container image contain only two small example profiles, `profiles/wordpress.conf` and `profiles/api-strict.conf`. If you want CRS, download a release yourself, put it under `rules_dir`, and include it from a rule set:
+Synit WAF does not bundle the OWASP Core Rule Set (CRS) or any other complete rule set. The repository and the container image contain two example profiles, `profiles/wordpress.conf` and `profiles/api-strict.conf`. If you want CRS, download a release yourself, put it under `rules_dir`, and include it from a rule set:
 
 ```yaml
 waf_rule_sets:
@@ -207,6 +207,32 @@ waf_rule_sets:
 ```
 
 Review the CRS license and update process yourself; see [third-party notices](./third_party.md#operator-supplied-artifacts).
+
+### Combining a profile with CRS
+
+Use one profile for each tenant policy. Load the profile **after CRS setup and before the CRS rules**. This lets the profile read operator settings and apply field exclusions before CRS evaluates the request. For example, with the matching Coraza recommended configuration and CRS installed under `rules_dir`:
+
+```yaml
+waf_rule_sets:
+  "wordpress-crs": |
+    Include coraza.conf-recommended
+    Include crs/crs-setup.conf
+    Include profiles/wordpress.conf
+    Include crs/rules/*.conf
+```
+
+Select `wordpress-crs` in the tenant’s `security.include_rule_sets`. For an API tenant, use a separate rule set named `api-strict-crs` and substitute `profiles/api-strict.conf`. Do not load setup, profiles or CRS twice. Review the recommended configuration's body limits and audit logging before use. For WordPress REST requests, enable body inspection and select the JSON body processor as in the recommended configuration.
+
+- API Strict rule `210005` initializes `tx.allowed_methods` only when unset. This adds PUT, PATCH and DELETE to the stock CRS policy. Set an explicit list in CRS setup to retain a stricter policy. Both `210001` and CRS `911100` still apply.
+- API Strict rules `210006`–`210008` handle Unicode names and spaces at paranoia levels 3 and 4. For POST, PUT and PATCH with the JSON processor, a single `name`, `address.city` or `note` value containing only letters, combining marks and spaces is exempt from byte checks `920272` and `920273`. These example fields apply across API routes. Review them against your schema.
+- WordPress rules `211001` and `211004` exclude a single matching search term or plain REST title mentioning `wp-config.php` from `930120`. Rule `211011` exempts simple REST titles from the two byte checks.
+- WordPress rules `211005`–`211010` and `211012`–`211015` cover POST requests to the classic editor (`/wp-admin/post.php` with `action=editpost`) and REST post routes (`/wp-json/wp/v2/posts` with an optional numeric ID). They require a single content field. The entire value must match the markup patterns in `211007` before any editor exception applies. Successfully parsed URL-encoded editor forms also skip the duplicate raw body checks in `920272` and `920273` via `211008`. CRS still checks the other decoded arguments and their names.
+- Supported examples include nested formatting, Gutenberg paragraphs and lists, and paired or self-closing custom blocks such as `studio/card`. Custom block options are limited to flat objects with simple strings, unsigned integers and booleans. A separate pattern accepts paragraph text or background colors in six-digit hex notation.
+- The profile recognizes selected combinations of classes, IDs, numeric `data-id`, roles, `aria-label`, HTTPS links and images. Inline styles are limited to selected colors, font sizes and weights, alignment, padding and corner radii. For matching styles, `211012` excludes the content field from specific checks including XSS rule `941100`. Images and block metadata have separate exceptions. Other attributes, CSS functions, different attribute orders or nested custom options can still trigger CRS.
+- The patterns do not validate HTML structure, authorize block types or sanitize output. Keep WordPress permissions and sanitization enabled. Test representative content in audit mode before enforcing a stricter level.
+- During migration, replace references to WordPress IDs `200002` and `200003` with `211002` and `211003`. These IDs avoid collisions with the recommended configuration. Remove the old `200001` exception that disabled SQL rule `942100` for the entire admin area.
+
+See [Test the profiles with CRS](./developer.md#test-the-profiles-with-crs) for the optional CRS 4.30.0 test fixture and command.
 
 ### Rule files and `rules_dir`
 
@@ -230,6 +256,17 @@ Rule IDs `440000`-`440099` are reserved for directives that Synit WAF generates.
 | `440011` | Skips the `llm-protection` detection rules for requests outside `inspect_paths` |
 | `440012` | Instruction-override and known jailbreak phrases |
 | `440013` | System-prompt extraction phrases |
+
+### Migrating from Coraza 3.8.2 to 3.9.0
+
+Review copied profiles and tenant rules in an isolated environment before enabling enforcement. The [Coraza 3.9.0 release notes](https://github.com/corazawaf/coraza/releases/tag/v3.9.0) describe the security fixes and other changes.
+
+- `REQUEST_URI` now percent-decodes the path and query once. Remove unintended second decoding with `t:urlDecode`. Use `REQUEST_URI_RAW` for literal encoded text as passed to Coraza by Synit (`r.URL.String()`). The traversal examples still check decoded text and encoded remnants. Use `REQUEST_FILENAME` for the decoded path alone.
+- `@rx` now applies `^` and `$` to the whole value. Keep that default for methods and paths. Use `(?m)` only for intentional line matches. In YAML literal blocks (`|`), write regex escapes such as `\b` and `\.` with one backslash. The SQL examples inspect the path, argument names and values separately. They no longer combine unrelated query parameters. The optimized file rules match path segments, including dotfiles and common backup suffixes. Review any custom filenames you need to protect.
+- See [Combining a profile with CRS](#combining-a-profile-with-crs) for WordPress ID changes and loading order. The file rules use the path alone and still cover subdirectories, path info and dotted `wp-config.php` backups.
+- API Strict now allows `HEAD` for metadata requests. The same file restrictions apply to `HEAD` and `GET`. Remove `HEAD` from rule `210001` if your API requires the previous method list. The profile checks sensitive suffixes without the query, ignores filename case and covers `/.git/` contents and files such as `.env.local`. Reserve `210004` for the header count check. POST and PUT require one `application/json` Content-Type, allowing case variants and parameters. This checks the media type only. Synit's default block response remains `403` even for rules specifying `405` or `415`.
+- With body inspection enabled, retest uploads and large XML bodies. Multipart fields and XML values count toward `SecArgumentsLimit`. Stricter multipart parsing can trigger `440005`. The 100-file setting in Coraza's recommended configuration requires loading that configuration or setting the limit explicitly. Check file collections by form field name. With the JSON processor selected, empty objects and arrays now expose their keys to name rules such as `240002`.
+- Review custom rules using normalized `SERVER_NAME` (lowercase, no port or final dot), `FULL_REQUEST`, `skipAfter`, Base64, JavaScript or HTML decoding and hex patterns. Check Coraza audit log volume and fields if using `RelevantOnly` or the new default parts `ABCFHZ`.
 
 ### Coraza 3.8 upgrade
 

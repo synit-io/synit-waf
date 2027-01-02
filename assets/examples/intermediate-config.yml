@@ -20,11 +20,11 @@ crowdsec:
 waf_rule_sets:
   "base-protection": |
     SecRule REQUEST_METHOD "@rx (?i:^(trace|track)$)" "id:110001,phase:1,deny,status:403,log,msg:'Blocked unsafe HTTP method'"
-    SecRule ARGS|REQUEST_URI "@rx (?i:(\\bunion\\b.{0,20}\\bselect\\b|\\bor\\b\\s+1=1|\\bdrop\\b\\s+table\\b))" "id:110002,phase:2,deny,status:403,log,msg:'Blocked SQL injection pattern'"
+    SecRule ARGS|ARGS_NAMES|REQUEST_FILENAME "@rx (?i:(\bunion\b.{0,20}\bselect\b|\bor\b\s+1=1\b|\bdrop\b\s+table\b))" "id:110002,phase:2,deny,status:403,log,msg:'Blocked SQL injection pattern'"
     SecRule ARGS|REQUEST_URI "@rx (?i:(\.\./|%2e%2e%2f|%2e%2e/|/etc/passwd))" "id:110003,phase:2,deny,status:403,log,msg:'Blocked traversal pattern'"
   "advanced-protection": |
     SecRule REQUEST_METHOD "@rx (?i:^(trace|track)$)" "id:120001,phase:1,deny,status:403,log,msg:'Blocked unsafe HTTP method'"
-    SecRule ARGS|REQUEST_URI "@rx (?i:(\\bunion\\b.{0,20}\\bselect\\b|\\bor\\b\\s+1=1|\\bdrop\\b\\s+table\\b))" "id:120002,phase:2,deny,status:403,log,msg:'Blocked SQL injection pattern'"
+    SecRule ARGS|ARGS_NAMES|REQUEST_FILENAME "@rx (?i:(\bunion\b.{0,20}\bselect\b|\bor\b\s+1=1\b|\bdrop\b\s+table\b))" "id:120002,phase:2,deny,status:403,log,msg:'Blocked SQL injection pattern'"
     SecRule ARGS|REQUEST_URI "@rx (?i:(\.\./|%2e%2e%2f|%2e%2e/|/etc/passwd))" "id:120003,phase:2,deny,status:403,log,msg:'Blocked traversal pattern'"
     SecRule REQUEST_HEADERS:User-Agent "@rx (?i:(sqlmap|nikto|acunetix|nessus|masscan|nmap))" "id:120004,phase:1,deny,status:403,log,msg:'Blocked scanner user-agent'"
 

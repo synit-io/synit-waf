@@ -769,3 +769,10 @@ func TestGraphQLMetricIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestCoraza39URIDecodingAndAnchors(t *testing.T) {
+	checkRuleRequests(t, `SecRule REQUEST_URI "@streq /foo" "id:101,phase:1,deny,status:403"`, []ruleRequest{{"GET", "/%66oo", "", true, 101}, {"GET", "/%2566oo", "", false, 0}})
+	checkRuleRequests(t, `SecRule REQUEST_URI_RAW "@streq /%66oo" "id:102,phase:1,deny,status:403"`, []ruleRequest{{"GET", "/%66oo", "", true, 102}})
+	checkRuleRequests(t, `SecRule ARGS:x "@rx ^foo$" "id:103,phase:2,deny,status:403"`, []ruleRequest{{"GET", "/?x=foo", "", true, 103}, {"GET", "/?x=foo%0Abar", "", false, 0}})
+	checkRuleRequests(t, `SecRule ARGS:x "@rx (?m)^foo$" "id:104,phase:2,deny,status:403"`, []ruleRequest{{"GET", "/?x=foo%0Abar", "", true, 104}})
+}

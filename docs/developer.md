@@ -116,6 +116,25 @@ make test-e2e-docker   # ./scripts/run-docker-e2e.sh
 
 Do not report a check as passing unless it was run. Concurrency, cache, or shared-state changes must include race testing.
 
+### Test the profiles with CRS
+
+The normal unit tests exercise the example files and selected rule interactions. The full integration matrix needs an operator-supplied fixture. It runs WordPress and API Strict separately at levels 1 through 4, including a tenant with a stricter method policy. It also checks which rule matched, since the default block page returns 403 for different causes.
+
+Use a disposable copy of the repository. Prepare an empty fixture directory outside the source tree. With the module versions in `go.sum`, the following commands reproduce the tested setup from the repository root.
+
+```bash
+export SYNIT_TEST_CRS_DIR="$(mktemp -d)"
+go mod download github.com/corazawaf/coraza/v3 github.com/corazawaf/coraza-coreruleset/crs/v4@v4.30.0
+cache="$(go env GOMODCACHE)/github.com/corazawaf"
+crs="$cache/coraza-coreruleset/crs/v4@v4.30.0/rules"
+cp "$cache/coraza/v3@v3.9.0/coraza.conf-recommended" "$SYNIT_TEST_CRS_DIR/"
+cp "$crs/@crs-setup.conf.example" "$SYNIT_TEST_CRS_DIR/crs-setup.conf"
+cp -R "$crs/@owasp_crs" "$SYNIT_TEST_CRS_DIR/rules"
+go test -race -count=1 -v ./internal/waf -run '^TestCRSProfiles$'
+```
+
+Without `SYNIT_TEST_CRS_DIR`, Go skips this integration test. The tests use in-memory requests and turn off Coraza audit file output. Remove the disposable fixture after testing and unset the variable. When changing Coraza, use its matching recommended configuration. For deployment paths and the scope of exclusions, see [Combining a profile with CRS](./configuration.md#combining-a-profile-with-crs).
+
 ## Configuration changes
 
 When changing the schema:

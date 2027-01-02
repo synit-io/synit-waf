@@ -154,7 +154,7 @@ For a safe rollout:
 5. Tune false positives, then set `audit_mode: false`.
 6. Add the admin listener's `/livez`, `/readyz`, and `/metrics` to monitoring.
 
-The repository contains example configurations under `assets/examples/`; every file there passes `-validate-config`. Treat them as starting points and review every rule before production use. No OWASP Core Rule Set is bundled; `paranoia_level` only has an effect once you add CRS under `global_settings.rules_dir`.
+The repository contains example configurations under `assets/examples/`; every file there passes `-validate-config`. Treat them as starting points and review every rule before production use. The demo rule does not use `paranoia_level`. To try the optional OWASP Core Rule Set (CRS), follow [Combining a profile with CRS](./configuration.md#combining-a-profile-with-crs). Begin at level 1 in audit mode and repeat the checks above after each level change.
 
 ## Secrets
 

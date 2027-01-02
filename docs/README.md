@@ -10,6 +10,12 @@ Synit WAF is a hostname-aware security reverse proxy. The runtime can inspect an
 - [Use cases](./use-cases.md): practical rollout patterns for web, API, GraphQL, and LLM traffic
 - [Deployment models](./deployment_models.md): binary, container, and multi-replica options
 
+## Rule profiles
+
+- [Combine WordPress or API Strict with CRS](./configuration.md#combining-a-profile-with-crs)
+- [Migrate rules to Coraza 3.9.0](./configuration.md#migrating-from-coraza-382-to-390)
+- [Test both profiles at all four paranoia levels](./developer.md#test-the-profiles-with-crs)
+
 ## Operate and extend
 
 - [Developer guide](./developer.md): repository setup, build, test, and release workflow

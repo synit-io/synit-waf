@@ -41,15 +41,15 @@ geoip:
 waf_rule_sets:
   "optimized-protection": |
     SecRule REQUEST_METHOD "@rx (?i:^(trace|track)$)" "id:130001,phase:1,deny,status:403,log,msg:'Blocked unsafe HTTP method'"
-    SecRule ARGS|REQUEST_URI "@rx (?i:(\\bunion\\b.{0,20}\\bselect\\b|\\bor\\b\\s+1=1|\\bdrop\\b\\s+table\\b|\\bwaitfor\\s+delay\\b))" "id:130002,phase:2,deny,status:403,log,msg:'Blocked SQL injection pattern'"
+    SecRule ARGS|ARGS_NAMES|REQUEST_FILENAME "@rx (?i:(\bunion\b.{0,20}\bselect\b|\bor\b\s+1=1\b|\bdrop\b\s+table\b|\bwaitfor\s+delay\b))" "id:130002,phase:2,deny,status:403,log,msg:'Blocked SQL injection pattern'"
     SecRule ARGS|REQUEST_URI "@rx (?i:(\.\./|%2e%2e%2f|%2e%2e/|/etc/passwd|/proc/self/environ))" "id:130003,phase:2,deny,status:403,log,msg:'Blocked traversal pattern'"
     SecRule REQUEST_HEADERS:User-Agent "@rx (?i:(sqlmap|nikto|acunetix|nessus|masscan|nmap|zgrab|nuclei))" "id:130004,phase:1,deny,status:403,log,msg:'Blocked scanner user-agent'"
-    SecRule REQUEST_URI "@rx (?i:(\\.env|\\.git/|composer\\.json|package-lock\\.json|backup\\.zip|dump\\.sql))" "id:130005,phase:2,deny,status:403,log,msg:'Blocked sensitive artifact access'"
+    SecRule REQUEST_FILENAME "@rx (?i:/(?:\.env(?:\.[^/]*)?|\.git|composer\.json|package-lock\.json|backup\.zip|dump\.sql)(?:/|\z|(?:~|\.(?:bak|old|orig|save))\z))" "id:130005,phase:2,deny,status:403,log,msg:'Blocked sensitive artifact access'"
     SecRule REQUEST_URI|ARGS "@rx (?i:(169\.254\.169\.254|metadata\.google\.internal))" "id:130006,phase:2,deny,status:403,log,msg:'Blocked metadata endpoint access pattern'"
 
   "business-core": |
     # Log requests to versioned API routes under /v{N}/ without blocking.
-    SecRule REQUEST_URI "@rx ^/v[0-9]+/" "id:240001,phase:1,pass,log,msg:'Versioned API route observed'"
+    SecRule REQUEST_FILENAME "@rx ^/v[0-9]+/" "id:240001,phase:1,pass,log,msg:'Versioned API route observed'"
 
     # Block common secret/token parameter names leaking to public endpoints.
     SecRule ARGS_NAMES "@rx (?i:(secret|token|api[_-]?key|private[_-]?key))" "id:240002,phase:2,deny,status:403,log,msg:'Sensitive argument name blocked'"

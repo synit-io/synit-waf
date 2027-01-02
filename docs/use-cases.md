@@ -27,7 +27,12 @@ In audit mode every matched rule with the `log` action is written to the applica
 
 Phase 2 rules such as `110002` run for every request, including GET requests without a body.
 
-The repository contains small example WordPress and API rules under `assets/rules/profiles/`. They are not complete application protection, and no OWASP Core Rule Set is bundled; `paranoia_level` takes effect only when you add CRS under `global_settings.rules_dir`.
+For a tenant using the OWASP Core Rule Set (CRS), follow the [profile loading order](./configuration.md#combining-a-profile-with-crs). The examples below assume separate tenant policies.
+
+- For WordPress, test search, uploads, the classic editor and REST saves. Include your actual block options and formatting. Confirm that file restrictions still apply. The profile blocks XML-RPC, so check clients that depend on it.
+- For API Strict, test OPTIONS, HEAD and write requests with the media types your clients send. POST and PUT require one `application/json` header. Check the allowed methods in CRS setup and test sensitive file restrictions with and without a query string.
+
+Avoid applying API Strict to the entire WordPress tenant. Its JSON requirement would reject the editor's form submissions.
 
 ## 2. API authentication and throttling
 

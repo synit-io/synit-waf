@@ -103,6 +103,7 @@ The same loader powers startup, reload, and `-validate-config`: it merges siblin
 ```bash
 make vet               # go vet in all three modules
 make test              # go test -race ./internal/... ./cmd/...
+make test-crs          # 293 CRS requests across paranoia levels 1–4
 make test-services     # go test -race in both service modules
 make lint              # golangci-lint in all three modules
 make notices-check     # go run ./tools/thirdparty -check
@@ -118,22 +119,24 @@ Do not report a check as passing unless it was run. Concurrency, cache, or share
 
 ### Test the profiles with CRS
 
-The normal unit tests exercise the example files and selected rule interactions. The full integration matrix needs an operator-supplied fixture. It runs WordPress and API Strict separately at levels 1 through 4, including a tenant with a stricter method policy. It also checks which rule matched, since the default block page returns 403 for different causes.
+Run `make test-crs` from the repository root with Python 3 and a race-enabled Go toolchain. The script downloads any missing modules using Go, copies the recommended Coraza configuration and CRS rules into a temporary directory, and removes it after the run. The root Go module selects the versions (currently Coraza 3.9.0 and CRS 4.30.0).
 
-Use a disposable copy of the repository. Prepare an empty fixture directory outside the source tree. With the module versions in `go.sum`, the following commands reproduce the tested setup from the repository root.
+The tests run in memory with audit file output disabled. They check which rule matched because different rules can return the same HTTP 403 response. The command bypasses the Go test result cache and fails on test errors, skipped tests or fewer passing requests than shown in any cell.
+
+| Profile | PL1 | PL2 | PL3 | PL4 | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WordPress | 55 | 60 | 60 | 61 | 236 |
+| API Strict | 12 | 12 | 14 | 15 | 53 |
+| API Strict with restricted methods | 1 | 1 | 1 | 1 | 4 |
+| Total | 68 | 73 | 75 | 77 | 293 |
+
+Plain `make test` skips this integration test unless `SYNIT_TEST_CRS_DIR` is set. To try your own fixture containing `coraza.conf-recommended`, `crs-setup.conf` and `rules/`, run the Go test directly.
 
 ```bash
-export SYNIT_TEST_CRS_DIR="$(mktemp -d)"
-go mod download github.com/corazawaf/coraza/v3 github.com/corazawaf/coraza-coreruleset/crs/v4@v4.30.0
-cache="$(go env GOMODCACHE)/github.com/corazawaf"
-crs="$cache/coraza-coreruleset/crs/v4@v4.30.0/rules"
-cp "$cache/coraza/v3@v3.9.0/coraza.conf-recommended" "$SYNIT_TEST_CRS_DIR/"
-cp "$crs/@crs-setup.conf.example" "$SYNIT_TEST_CRS_DIR/crs-setup.conf"
-cp -R "$crs/@owasp_crs" "$SYNIT_TEST_CRS_DIR/rules"
-go test -race -count=1 -v ./internal/waf -run '^TestCRSProfiles$'
+SYNIT_TEST_CRS_DIR=/path/to/fixture go test -race -count=1 -v ./internal/waf -run '^TestCRSProfiles$'
 ```
 
-Without `SYNIT_TEST_CRS_DIR`, Go skips this integration test. The tests use in-memory requests and turn off Coraza audit file output. Remove the disposable fixture after testing and unset the variable. When changing Coraza, use its matching recommended configuration. For deployment paths and the scope of exclusions, see [Combining a profile with CRS](./configuration.md#combining-a-profile-with-crs).
+For deployment paths and the scope of exclusions, see [Combining a profile with CRS](./configuration.md#combining-a-profile-with-crs).
 
 ## Configuration changes
 
@@ -208,6 +211,8 @@ go run ./tools/thirdparty -root /path/to/checkout
 Commit the regenerated files with the dependency change. Details are in [third_party.md](./third_party.md).
 
 ## CI
+
+The [CRS regression tests](../.github/workflows/crs.yml) workflow runs `make test-crs` on pushes to every branch, tag pushes and pull requests. The job has read-only access to repository contents and a 15-minute timeout.
 
 `.github/workflows/ci.yml` runs on pushes to `main` and `dev` and on pull requests. Runs are grouped by head branch so a push and its pull request do not run twice, and a newer run cancels an older one for the same branch. Jobs:
 

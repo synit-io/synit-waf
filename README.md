@@ -343,6 +343,7 @@ The project requires Go 1.27.5 or newer and contains three Go modules: the WAF p
 make build            # bin/synit-waf
 make vet              # go vet for all three modules
 make test             # go test -race ./internal/... ./cmd/...
+make test-crs         # 293 CRS requests across paranoia levels 1–4
 make test-services    # race tests of both service modules
 make lint             # golangci-lint for all three modules
 make notices-check    # go run ./tools/thirdparty -check

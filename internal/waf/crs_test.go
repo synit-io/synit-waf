@@ -19,7 +19,7 @@ import (
 func TestCRSProfiles(t *testing.T) {
 	dir := os.Getenv("SYNIT_TEST_CRS_DIR")
 	if dir == "" {
-		t.Skip("set SYNIT_TEST_CRS_DIR as described in docs/configuration.md")
+		t.Skip("set SYNIT_TEST_CRS_DIR or run make test-crs")
 	}
 	for _, tc := range []struct {
 		name, profile, setup string

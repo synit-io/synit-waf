@@ -232,7 +232,7 @@ Select `wordpress-crs` in the tenant’s `security.include_rule_sets`. For an AP
 - The patterns do not validate HTML structure, authorize block types or sanitize output. Keep WordPress permissions and sanitization enabled. Test representative content in audit mode before enforcing a stricter level.
 - During migration, replace references to WordPress IDs `200002` and `200003` with `211002` and `211003`. These IDs avoid collisions with the recommended configuration. Remove the old `200001` exception that disabled SQL rule `942100` for the entire admin area.
 
-See [Test the profiles with CRS](./developer.md#test-the-profiles-with-crs) for the optional CRS 4.30.0 test fixture and command.
+CI runs [the profile tests with CRS](./developer.md#test-the-profiles-with-crs) at paranoia levels 1–4 on pushes and pull requests. Run `make test-crs` locally to reproduce the checks. The temporary test rules do not install CRS for production.
 
 ### Rule files and `rules_dir`
 

@@ -4,7 +4,7 @@
 # services under services/. Targets that say "all modules" run in each.
 
 SHELL := /bin/bash
-.PHONY: all build vet test test-services test-e2e-host test-e2e-docker lint release-notes \
+.PHONY: all build vet test test-crs test-services test-e2e-host test-e2e-docker lint release-notes \
         notices notices-check validate-examples check-links docker-build clean
 
 all: build
@@ -35,6 +35,9 @@ vet:
 
 test:
 	go test -race ./internal/... ./cmd/...
+
+test-crs:
+	python3 scripts/test-crs.py
 
 test-services:
 	@for module in $(SERVICE_MODULES); do \

@@ -41,6 +41,7 @@ Run the checks that apply to your change before opening the pull request. CI run
 gofmt -l .                # must print nothing
 make vet                  # go vet in all three modules
 make test                 # go test -race ./internal/... ./cmd/...
+make test-crs             # 293 CRS requests across paranoia levels 1–4
 make test-services        # race tests of both service modules
 make lint                 # golangci-lint in all three modules
 make notices-check        # third-party notices are current and licence-clean

@@ -35,6 +35,8 @@ func TestCRSProfiles(t *testing.T) {
 			}
 			for _, level := range []int{1, 2, 3, 4} {
 				t.Run("PL"+strconv.Itoa(level), func(t *testing.T) {
+					// Each level owns its engine. Requests within a level share the rule callback.
+					t.Parallel()
 					var tenant Tenant
 					tenant.Security.ParanoiaLevel = level
 					tenant.Security.CustomRules = `Include coraza.conf-recommended
@@ -51,7 +53,14 @@ Include crs-setup.conf
 					}
 					h := NewProxyHandler(NewWAFRegistry())
 					t.Cleanup(func() { _ = h.Close() })
+					seen := make(map[crsRequest]bool)
 					for _, r := range crsProfileRequests(tc.name, level) {
+						input := r
+						input.wantRule = 0
+						if seen[input] {
+							t.Fatalf("duplicate CRS request: %s %s", r.method, r.path)
+						}
+						seen[input] = true
 						t.Run(r.method+" "+r.path, func(t *testing.T) {
 							ids = nil
 							req := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
@@ -86,7 +95,10 @@ type crsRequest struct {
 func crsProfileRequests(profile string, level int) []crsRequest {
 	const jsonType = "application/json"
 	if profile == "restricted" {
-		return []crsRequest{{"PUT", "/v1/users/7", jsonType, `{"name":"Zoë"}`, 911100}}
+		return []crsRequest{
+			{"POST", "/v1/users/7", jsonType, `{"name":"Zoë"}`, 0},
+			{"PUT", "/v1/users/7", jsonType, `{"name":"Zoë"}`, 911100},
+		}
 	}
 	if profile == "api" {
 		cases := []crsRequest{

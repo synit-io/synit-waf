@@ -103,7 +103,7 @@ The same loader powers startup, reload, and `-validate-config`: it merges siblin
 ```bash
 make vet               # go vet in all three modules
 make test              # go test -race ./internal/... ./cmd/...
-make test-crs          # 293 CRS requests across paranoia levels 1–4
+make test-crs          # 297 CRS requests across paranoia levels 1–4
 make test-services     # go test -race in both service modules
 make lint              # golangci-lint in all three modules
 make notices-check     # go run ./tools/thirdparty -check
@@ -121,14 +121,14 @@ Do not report a check as passing unless it was run. Concurrency, cache, or share
 
 Run `make test-crs` from the repository root with Python 3 and a race-enabled Go toolchain. The script downloads any missing modules using Go, copies the recommended Coraza configuration and CRS rules into a temporary directory, and removes it after the run. The root Go module selects the versions (currently Coraza 3.9.0 and CRS 4.30.0).
 
-The tests run in memory with audit file output disabled. They check which rule matched because different rules can return the same HTTP 403 response. The command bypasses the Go test result cache and fails on test errors, skipped tests or fewer passing requests than shown in any cell.
+The four levels of each profile can run in parallel. Each level has its own in-memory WAF and runs its requests in sequence with audit file output disabled. The restricted API tests send the same JSON to the same route with an allowed POST and a blocked PUT. They check which rule matched because different rules can return the same HTTP 403 response. The command bypasses the Go test result cache and fails on test errors, skipped tests, duplicate inputs within a profile and level, or fewer passing requests than shown in any cell.
 
 | Profile | PL1 | PL2 | PL3 | PL4 | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | WordPress | 55 | 60 | 60 | 61 | 236 |
 | API Strict | 12 | 12 | 14 | 15 | 53 |
-| API Strict with restricted methods | 1 | 1 | 1 | 1 | 4 |
-| Total | 68 | 73 | 75 | 77 | 293 |
+| API Strict with restricted methods | 2 | 2 | 2 | 2 | 8 |
+| Total | 69 | 74 | 76 | 78 | 297 |
 
 Plain `make test` skips this integration test unless `SYNIT_TEST_CRS_DIR` is set. To try your own fixture containing `coraza.conf-recommended`, `crs-setup.conf` and `rules/`, run the Go test directly.
 
@@ -212,7 +212,7 @@ Commit the regenerated files with the dependency change. Details are in [third_p
 
 ## CI
 
-The [CRS regression tests](../.github/workflows/crs.yml) workflow runs `make test-crs` on pushes to every branch, tag pushes and pull requests. The job has read-only access to repository contents and a 15-minute timeout.
+The [CRS regression tests](../.github/workflows/crs.yml) workflow runs `make test-crs` on pushes to every branch, tag pushes and pull requests. The job has read-only access to repository contents and a 15-minute timeout. `setup-go` caches modules and build outputs using the root `go.sum` so changes to service dependencies alone do not invalidate this cache. Each run rebuilds the temporary rules directory and uses `-count=1` to run every request again.
 
 `.github/workflows/ci.yml` runs on pushes to `main` and `dev` and on pull requests. Runs are grouped by head branch so a push and its pull request do not run twice, and a newer run cancels an older one for the same branch. Jobs:
 

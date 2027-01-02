@@ -50,7 +50,7 @@ def run_tests(root):
     minimum = {
         "wordpress": (55, 60, 60, 61),
         "api": (12, 12, 14, 15),
-        "restricted": (1, 1, 1, 1),
+        "restricted": (2, 2, 2, 2),
     }
     for profile, counts in minimum.items():
         for level, expected in enumerate(counts, 1):
